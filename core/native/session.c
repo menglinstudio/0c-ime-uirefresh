@@ -2448,6 +2448,20 @@ static bool symbol_menu(zc_session *s, size_t pos, bool full) {
     if (!group) return true;
     for (; *group; ++group)
         if (strcmp(*group,current) && !zc_offer(s,text(*group),at,len,true)) return false;
+    // macOS 注音沿用原本的候選順序與選字鍵，只在既有同組符號後面補選項。
+    if (s->opt.macos_punctuation && s->opt.kind==ZC_KIND_ZHUYIN) {
+        static const char *const comma[]={"　","《","〈","＜",NULL};
+        static const char *const period[]={"……","　","‧","·","》","〉","＞",NULL};
+        const char *const *extra=!strcmp(current,"，") ? comma : !strcmp(current,"。") ? period : NULL;
+        for (; extra && *extra; ++extra) {
+            if (!zc_offer(s,text(*extra),at,len,true)) return false;
+            // 空格沒有可見字形，用一般候選的附註欄說明。
+            if (!strcmp(*extra,"　")) {
+                s->menu[s->options-1].note=copy_word(text("全形空格"));
+                if (!s->menu[s->options-1].note) return false;
+            }
+        }
+    }
     return true;
 }
 
