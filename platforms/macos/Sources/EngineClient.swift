@@ -290,7 +290,7 @@ final class EngineSession {
         simplifiedHotkeySetting = info["simplified_hotkey"] == "true"
         outputSimplified = simplifiedLive && info["output_simplified"] == "true"
         modeSwitchHintSetting = info["mode_switch_hint"] != "false"
-        // 候選字大小（#396，info 的 candidate_font_size）：面板下一次顯示時照新的字級排版；舊引擎沒有這一項時是標準 18。
+        // 候選字大小（#396，info 的 candidate_font_size）：面板下一次顯示時照新的字級排版；舊引擎未提供時使用 macOS 標準字級。
         CandidateSize.fontSize = CandidateSize.fontSize(from: info)
         settingsKnown = true
     }

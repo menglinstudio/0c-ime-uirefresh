@@ -16,7 +16,7 @@ panel.contentView!.layoutSubtreeIfNeeded()
 precondition(panel.frame.width > 100 && panel.frame.height > 70, "panel must fit its rows")
 precondition(bounds.contains(panel.frame), "panel must remain on screen at bottom-right edge")
 precondition(!panel.canBecomeKey && !panel.canBecomeMain, "candidate window must not steal focus")
-precondition(descendants(panel.contentView!, of: NSTextField.self).contains { $0.stringValue == "修改「麻婆」 · Tab 切換詞長" }, "ordinary candidate header must show the actual replacement and shortcut")
+precondition(!descendants(panel.contentView!, of: NSTextField.self).contains { $0.stringValue.hasPrefix("修改「") }, "hide the replacement heading")
 let buttons = descendants(panel.contentView!, of: NSButton.self)
 precondition(buttons.count == 2 && buttons.allSatisfy { $0.frame.height > 0 }, "candidate rows must be visible")
 var selected: Int?
@@ -27,7 +27,7 @@ precondition(selected == 23, "click must send the engine ID, not the row index")
 precondition(buttons[0].title == "1  麻婆" && buttons[1].title == "2  媽婆", "legacy payload numbers rows by position")
 let suggestionField = descendants(panel.contentView!, of: NSTextField.self).first { $0.accessibilityIdentifier() == "suggestion" }
 precondition(suggestionField?.stringValue == "豆腐", "suggestion line shows the completion")
-precondition(suggestionField?.font?.pointSize == 18, "suggestion uses the candidate font size, not the 13pt label default")
+precondition(suggestionField?.font?.pointSize == CandidateSize.standard, "suggestion uses the candidate font size, not the 13pt label default")
 // 前面的鍵帽寫出 Tab，在提示左邊、高度不超過提示列。
 let keycaps = descendants(panel.contentView!, of: NSBox.self).filter { $0.accessibilityIdentifier() == "suggestion-key" }
 precondition(keycaps.count == 1 && descendants(keycaps[0], of: NSTextField.self).first?.stringValue == "Tab", "the hint names the key that accepts it")
@@ -93,7 +93,7 @@ func textStart(_ row: NSButton) -> CGFloat {
     let field = descendants(row, of: NSTextField.self)[0]
     return field.frame.minX + field.attributedStringValue.attributedSubstring(from: NSRange(location: 0, length: row.title.utf16.count - 1)).size().width
 }
-for points: CGFloat in [18, 32] {
+for points: CGFloat in [CandidateSize.standard, 32] {
     CandidateSize.fontSize = points
     for (columns, layout) in [(1, "vertical"), (5, "grid"), (10, "horizontal")] {
         for (name, words, keys, highlight) in [("array", "明胃盟", ["1", "2", "7"], -1), ("dayi", "殼穀轂嗀彀", ["␣", "'", "[", "]", "-"], 0),
@@ -114,7 +114,7 @@ for points: CGFloat in [18, 32] {
             selected = nil
             rows[2].performClick(nil)
             precondition(selected == 42, "\(layout) \(name) can be clicked without a highlight or a label")
-            if points == 18 { try save("\(name)-\(layout).png") }
+            if points == CandidateSize.standard { try save("\(name)-\(layout).png") }
         }
     }
 }
@@ -125,17 +125,16 @@ let completion = try JSONDecoder().decode(Snapshot.self, from: Data(#"{"handled"
 panel.show(completion, at: NSRect(x: bounds.minX + 40, y: bounds.minY + 40, width: 1, height: 20))
 panel.contentView!.layoutSubtreeIfNeeded()
 precondition(descendants(panel.contentView!, of: NSButton.self).map(\.title) == ["hello", "help"], "English completions have no key labels")
-// #193：核心說 j/k 會換字（step_keys）時頁尾才寫 J K 換字；混打按鍵、注音打到一半、英文補字、Emoji、
-// 選字鍵 asdfghjkl; 等核心不送，外殼不自己從 length、kind、選字鍵猜（以前猜錯時頁尾寫了、按 j/k 沒反應）。
+// 即使引擎送出 step_keys，macOS 頁尾也省略換字提示。
 func footerHasJK(_ candidates: String) -> Bool {
     let json = #"{"handled":true,"cursor":{"utf16":1},"mode":"zhuyin","candidates":"# + candidates + "}"
     let snap = try! JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
     panel.show(snap, at: NSRect(x: bounds.minX + 40, y: bounds.minY + 40, width: 1, height: 20))
     panel.contentView!.layoutSubtreeIfNeeded()
-    return descendants(panel.contentView!, of: NSTextField.self).contains { $0.stringValue.hasSuffix("J\u{00A0}K\u{00A0}換\u{2060}字") }
+    return descendants(panel.contentView!, of: NSTextField.self).contains { $0.stringValue.hasSuffix("J K 換字") }
 }
-precondition(footerHasJK(#"{"items":[{"id":1,"text":"是","key":"1"}],"page":0,"pages":1,"highlight":0,"start":0,"length":1,"step_keys":true}"#), "ordinary candidates show the J/K hint")
-precondition(footerHasJK(#"{"items":[{"id":1,"text":"是","key":"1"}],"page":0,"pages":1,"highlight":0,"start":0,"length":2,"columns":5,"step_keys":true}"#), "ordinary grid shows the J/K hint")
+precondition(!footerHasJK(#"{"items":[{"id":1,"text":"是","key":"1"}],"page":0,"pages":1,"highlight":0,"start":0,"length":1,"step_keys":true}"#), "ordinary candidates hide the J/K hint")
+precondition(!footerHasJK(#"{"items":[{"id":1,"text":"是","key":"1"}],"page":0,"pages":1,"highlight":0,"start":0,"length":2,"columns":5,"step_keys":true}"#), "ordinary grid hides the J/K hint")
 precondition(!footerHasJK(#"{"items":[{"id":1,"text":"是","key":"1"}],"page":0,"pages":1,"highlight":0,"start":0,"length":1}"#), "no step_keys (mixed keys, pending zhuyin, asdfghjkl;) has no J/K hint even with length > 0")
 precondition(!footerHasJK(#"{"items":[{"id":1,"text":"是","key":"1"}],"page":0,"pages":1,"highlight":0,"start":0,"length":1,"step_keys":false}"#), "step_keys false has no J/K hint")
 precondition(!footerHasJK(#"{"items":[{"id":1,"text":"是"}],"page":0,"pages":1,"highlight":0}"#), "legacy payload without step_keys has no J/K hint")
@@ -145,17 +144,20 @@ func hintLines(_ candidates: String) -> [NSTextField] {
     let json = #"{"handled":true,"cursor":{"utf16":1},"mode":"zhuyin","candidates":"# + candidates + "}"
     panel.show(try! JSONDecoder().decode(Snapshot.self, from: Data(json.utf8)), at: NSRect(x: bounds.minX + 40, y: bounds.minY + 40, width: 1, height: 20))
     panel.contentView!.layoutSubtreeIfNeeded()
-    return descendants(panel.contentView!, of: NSStackView.self).first!.arrangedSubviews.compactMap { $0 as? NSTextField }
+    return descendants(panel.contentView!, of: NSStackView.self).first!.arrangedSubviews.flatMap { view in
+        if let line = view as? NSTextField { return [line] }
+        return (view as? NSStackView)?.arrangedSubviews.compactMap { $0 as? NSTextField } ?? []
+    }
 }
 let edited = #"{"items":[{"id":1,"text":"想","key":"1"}],"page":0,"pages":3,"highlight":0,"step_keys":true,"title":"修改「想」 · Tab 切換詞長"}"#
 // 速成自動列出的候選（auto_listed）：方向鍵不選字，頁尾只寫空白鍵翻頁；組字區的字不在這一頁時沒有反白（highlight -1）。
 func autoListed(pages: Int) -> String {
     #"{"items":[{"id":1,"text":"景","key":"1"}],"page":0,"pages":\#(pages),"highlight":-1,"auto_listed":true}"#
 }
-for points: CGFloat in [18, 24, 32] {
+for points: CGFloat in [CandidateSize.standard, 24, 32] {
     CandidateSize.fontSize = points
-    for (candidates, want) in [(edited, ["修改「想」 · Tab 切換詞長", "1 / 3　← → 翻頁 · J\u{00A0}K\u{00A0}換\u{2060}字"]),
-                               (autoListed(pages: 3), ["1 / 3　空白鍵翻頁"])] {
+    for (candidates, want) in [(edited, ["1/3 頁　　← → 翻頁"]),
+                               (autoListed(pages: 3), ["1/3 頁　　空白鍵翻頁"])] {
         let lines = hintLines(candidates)
         precondition(lines.map(\.stringValue) == want, "title and footer: \(lines.map(\.stringValue))")
         for line in lines {
@@ -169,9 +171,9 @@ for points: CGFloat in [18, 24, 32] {
     }
 }
 CandidateSize.fontSize = CandidateSize.standard
-precondition(hintLines(autoListed(pages: 1)).map(\.stringValue) == ["1 / 1"], "Space types a space when there is only one page")
+precondition(hintLines(autoListed(pages: 1)).map(\.stringValue) == ["1/1 頁"], "Space types a space when there is only one page")
 // 比螢幕還寬的標題才折行，面板留在螢幕裡、文字不截掉。
-let long = hintLines(edited.replacingOccurrences(of: "「想」", with: "「" + String(repeating: "想", count: 200) + "」"))[0]
+let long = hintLines(edited.replacingOccurrences(of: "修改「想」", with: String(repeating: "想", count: 200)))[0]
 precondition(bounds.contains(panel.frame) && long.frame.height > 20 && long.frame.height >= long.intrinsicContentSize.height - 0.5,
              "a title wider than the screen wraps: \(long.frame) in \(panel.frame)")
 
@@ -212,19 +214,34 @@ for (columns, count, kind) in [(5, 10, "emoji"), (5, 7, "ordinary"), (2, 10, "ka
         }
     }
 }
-// 模糊音近音候選：附註接在候選文字之後，點擊仍送引擎 ID；沒有附註的候選不變。
+// 近音放在右側標籤欄，點擊仍送出原本的候選 ID。
 let near = try JSONDecoder().decode(Snapshot.self, from: Data(#"{"handled":true,"cursor":{"utf16":1},"mode":"zhuyin","preedit":[{"text":"ㄘ","style":"normal"}],"candidates":{"items":[{"id":3,"text":"吃","note":"近音 ㄔ"},{"id":4,"text":"ㄘ"}],"page":0,"pages":1,"highlight":0}}"#.utf8))
 panel.show(near, at: NSRect(x: bounds.minX + 40, y: bounds.minY + 40, width: 1, height: 20))
 panel.contentView!.layoutSubtreeIfNeeded()
 let nearButtons = descendants(panel.contentView!, of: NSButton.self)
 precondition(nearButtons.count == 2, "near-reading candidates must be listed")
-precondition(nearButtons[0].attributedTitle.string.contains("吃") && nearButtons[0].attributedTitle.string.contains("近音 ㄔ"), "near-reading note must follow the candidate")
+let nearFields = descendants(nearButtons[0], of: NSTextField.self)
+precondition(nearFields[0].stringValue.contains("吃") && nearFields[1].stringValue == "相近音", "near-reading note uses the trailing badge")
 precondition(!nearButtons[1].title.contains("近音"), "exact candidates must have no note")
 selected = nil
 nearButtons[0].performClick(nil)
 precondition(selected == 3, "near-reading click must send the engine ID")
 // 標籤分欄靠右、整列可點，不影響舊引擎 payload、未知值或近音提示。
-let labeled = try JSONDecoder().decode(Snapshot.self, from: Data(#"{"handled":true,"cursor":{"utf16":1},"mode":"zhuyin","candidates":{"items":[{"id":20,"text":"景","label":"common"},{"id":21,"text":"井","label":"related"},{"id":22,"text":"丼","label":"personal"},{"id":23,"text":"警","label":"future"},{"id":24,"text":"頸","label":"personal","note":"近音 ㄐㄧㄥˇ"}],"page":0,"pages":1,"highlight":2}}"#.utf8))
+let labeled = try JSONDecoder().decode(Snapshot.self, from: Data(#"{"handled":true,"cursor":{"utf16":1},"mode":"zhuyin","candidates":{"items":[{"id":20,"text":"景","label":"common"},{"id":21,"text":"井","label":"related"},{"id":22,"text":"丼","label":"personal","note":"我的詞彙"},{"id":23,"text":"警","label":"future"},{"id":24,"text":"頸","label":"personal","note":"近音 ㄐㄧㄥˇ"}],"page":0,"pages":1,"highlight":2}}"#.utf8))
+func candidateBackdrop(in surface: NSView) -> NSView {
+    #if compiler(>=6.2)
+    if #available(macOS 26.0, *) {
+        let glass = surface.subviews.compactMap { $0 as? NSGlassEffectView }
+        precondition(glass.count == 1 && glass[0].style == .regular && glass[0].cornerRadius == 12,
+                     "candidate window should use native glass with the panel radius")
+        return glass[0]
+    }
+    #endif
+    let effects = descendants(surface, of: NSVisualEffectView.self)
+    precondition(effects.count == 1 && effects[0].blendingMode == .behindWindow && effects[0].state == .active,
+                 "non-key candidate window must blend the actual background")
+    return effects[0]
+}
 for appearanceName in [NSAppearance.Name.aqua, .darkAqua] {
     panel.appearance = NSAppearance(named: appearanceName)
     panel.show(labeled, at: NSRect(x: bounds.maxX - 1, y: bounds.minY + 1, width: 1, height: 20))
@@ -232,17 +249,15 @@ for appearanceName in [NSAppearance.Name.aqua, .darkAqua] {
     precondition(bounds.contains(panel.frame), "labeled panel must remain within screen bounds")
     precondition(!panel.isOpaque && panel.backgroundColor == .clear && panel.alphaValue == 1,
                  "only background should be translucent; text must retain opacity")
-    let effects = descendants(panel.contentView!, of: NSVisualEffectView.self)
-    precondition(effects.count == 1 && effects[0].blendingMode == .behindWindow && effects[0].state == .active,
-                 "non-key candidate window must blend the actual background")
+    _ = candidateBackdrop(in: panel.contentView!)
     let rows = descendants(panel.contentView!, of: NSButton.self)
-    let expected = ["常用", "關聯", "個人常用", "", ""]
+    let expected = ["", "", "我的詞彙", "", "相近音"]
     var labelRight: CGFloat?
     for (i, row) in rows.enumerated() {
         let fields = descendants(row, of: NSTextField.self)
         let badge = fields.last!
-        precondition(badge.stringValue == expected[i], "unknown labels or near notes must not create extra badges")
-        precondition(fields[0].frame.maxX + 12 <= badge.frame.minX, "badge must not overlap candidate text: \(fields[0].frame) vs \(badge.frame), row \(row.frame)")
+        precondition(badge.stringValue == expected[i], "only notes appear in the trailing column")
+        precondition(fields[0].frame.maxX + 8 <= badge.frame.minX, "badge must not overlap candidate text: \(fields[0].frame) vs \(badge.frame), row \(row.frame)")
         precondition(abs(row.frame.width - rows[0].frame.width) < 0.5, "selection must cover the entire row")
         let right = row.convert(badge.frame, to: panel.contentView).maxX
         if let previous = labelRight { precondition(abs(previous - right) < 0.5, "badges must align on the right") }
@@ -275,7 +290,7 @@ highlightedRow.effectiveAppearance.performAsCurrentDrawingAppearance {
 var reduceTransparency = false
 let accessibleSurface = CandidateSurface(NSStackView(views: [NSTextField(labelWithString: "中")]),
                                          reduceTransparency: { reduceTransparency })
-let accessibleEffect = descendants(accessibleSurface, of: NSVisualEffectView.self)[0]
+let accessibleEffect = candidateBackdrop(in: accessibleSurface)
 precondition(!accessibleEffect.isHidden && accessibleSurface.layer?.backgroundColor == nil, "normal backdrop must remain translucent")
 reduceTransparency = true
 NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
@@ -284,8 +299,8 @@ reduceTransparency = false
 NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
 precondition(!accessibleEffect.isHidden && accessibleSurface.layer?.backgroundColor == nil, "restoring transparency must restore the effect")
 panel.showHint("中", at: NSRect(x: bounds.minX + 40, y: bounds.minY + 40, width: 1, height: 20))
-precondition(descendants(panel.contentView!, of: NSVisualEffectView.self).count == 1 && !panel.canBecomeKey,
-             "mode hints must share the translucent surface without stealing focus")
+_ = candidateBackdrop(in: panel.contentView!)
+precondition(!panel.canBecomeKey, "mode hints must not steal focus")
 // 提示（#123）：候選窗開著時排在最上面、候選照常可點；只有提示時幾秒後自己收起；下一個快照沒有提示就消失。
 let noticed = try JSONDecoder().decode(Snapshot.self, from: Data(#"{"handled":true,"cursor":{"utf16":2},"mode":"zhuyin","notices":["已從詞庫刪除：世傑（可在設定程式復原）"],"candidates":{"items":[{"id":5,"text":"世界"},{"id":6,"text":"視界"}],"page":0,"pages":1,"highlight":0}}"#.utf8))
 panel.show(noticed, at: NSRect(x: bounds.minX + 40, y: bounds.minY + 40, width: 1, height: 20))
@@ -380,7 +395,7 @@ let empty = try JSONDecoder().decode(Snapshot.self, from: Data(#"{"handled":fals
 panel.show(empty, at: .zero)
 precondition(!panel.isVisible, "empty snapshot must hide the panel")
 // #396：候選字大小。特大（32 點）時候選字、選字鍵、附註、頁碼、提示、浮動組字與「中」「英」一起放大，
-// 直排、多排、橫排的列與格子不重疊、不截斷，面板留在螢幕內；標準 18 點的排版跟以前相同。
+// 直排、多排、橫排的列與格子不重疊、不截斷，面板留在螢幕內。
 func save(_ name: String) throws {
     guard CommandLine.arguments.count > 1, let view = panel.contentView,
           let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
@@ -399,7 +414,7 @@ func noOverlap(_ rects: [NSRect]) -> Bool {
 }
 let sizedJSON = #"{"handled":true,"cursor":{"utf16":2},"mode":"zhuyin","preedit":[{"text":"世界","style":"normal"}],"candidates":{"items":[{"id":1,"text":"世界","key":"1","label":"common"},{"id":2,"text":"視界","key":"2"},{"id":3,"text":"市界","key":"3","note":"近音 ㄕˋ ㄐㄧㄝˋ"},{"id":4,"text":"試","key":"4"},{"id":5,"text":"式","key":"5"},{"id":6,"text":"世","key":"6"},{"id":7,"text":"室","key":"7"},{"id":8,"text":"士","key":"8"},{"id":9,"text":"視","key":"9"},{"id":10,"text":"示","key":"0"}],"page":0,"pages":4,"highlight":0,"title":"修改「世界」 · Tab 切換詞長","step_keys":true COLUMNS},"suggestion":"和平"}"#
 var heights: [CGFloat: CGFloat] = [:]
-for points: CGFloat in [18, 24, 32] {
+for points: CGFloat in [CandidateSize.standard, 24, 32] {
     CandidateSize.fontSize = points
     for (layout, columns) in [("vertical", ""), ("grid", #","columns":5"#), ("horizontal", #","columns":10"#)] {
         let sized = try JSONDecoder().decode(Snapshot.self, from: Data(sizedJSON.replacingOccurrences(of: " COLUMNS", with: columns).utf8))
@@ -410,7 +425,7 @@ for points: CGFloat in [18, 24, 32] {
         // 放不下時縮字級（橫排十個候選在一般螢幕上放不下一排）；以下照實際的字級檢查。標準字級不縮、只排一次。
         let requested = points
         let points = panel.fittedPoints!
-        precondition(points <= requested && points >= 18 && (requested > 18 || panel.measuredSizes == [18]), "\(layout) \(requested)pt fitted \(points)")
+        precondition(points <= requested && points >= CandidateSize.standard && (requested > CandidateSize.standard || panel.measuredSizes == [CandidateSize.standard]), "\(layout) \(requested)pt fitted \(points)")
         let rows = descendants(panel.contentView!, of: NSButton.self)
         precondition(rows.count == 10, "\(layout) \(points)pt keeps every candidate")
         let rowFrames = frames(rows)
@@ -418,35 +433,35 @@ for points: CGFloat in [18, 24, 32] {
         precondition(rowFrames.allSatisfy { panel.contentView!.bounds.contains($0) }, "\(layout) \(points)pt rows stay inside the panel")
         for row in rows {
             let fields = descendants(row, of: NSTextField.self)
-            precondition(fontSize(fields[0]) == points, "\(layout) candidate text is \(points)pt")
+            precondition(fontSize(fields[0]) == points * 2 / 3, "\(layout) number uses two thirds of the candidate size")
+            precondition(fontSize(fields[0], at: 3) == points, "\(layout) candidate text is \(points)pt")
             let text = fields[0].convert(fields[0].bounds, to: row)
             precondition(text.height >= fields[0].intrinsicContentSize.height - 0.5 && row.bounds.contains(text.insetBy(dx: 0.5, dy: 0.5)),
                          "\(layout) \(points)pt candidate text is not clipped: \(text) in \(row.bounds), intrinsic \(fields[0].intrinsicContentSize), text \(fields[0].stringValue)")
             if let badge = fields.last, badge !== fields[0], !badge.stringValue.isEmpty {
-                precondition(badge.font?.pointSize == 12 * points / 18, "badge scales with the candidates")
+                precondition(badge.font?.pointSize == 12 * points / CandidateSize.standard, "badge scales with the candidates")
                 let badgeFrame = badge.convert(badge.bounds, to: row)
                 precondition(!badgeFrame.insetBy(dx: 0.5, dy: 0.5).intersects(text) && row.bounds.contains(badgeFrame.insetBy(dx: 0.5, dy: 0.5)),
                              "\(layout) \(points)pt badge must not overlap or clip: \(badgeFrame) \(text)")
             }
         }
-        let near = descendants(rows[2], of: NSTextField.self)[0]
-        let noteAt = (near.attributedStringValue.string as NSString).range(of: "近音").location
-        precondition(fontSize(near, at: noteAt) == 12 * points / 18, "near-reading note scales")
+        let near = descendants(rows[2], of: NSTextField.self).last!
+        precondition(near.stringValue == "相近音" && near.font?.pointSize == 12 * points / CandidateSize.standard, "near-reading badge scales")
         let texts = descendants(panel.contentView!, of: NSTextField.self)
-        let footer = texts.first { $0.stringValue.hasPrefix("1 / 4") }!
-        let heading = texts.first { $0.stringValue == "修改「世界」 · Tab 切換詞長" }!
+        let footer = texts.first { $0.stringValue.hasPrefix("1/4 頁") }!
+        precondition(!texts.contains { $0.stringValue.hasPrefix("修改「") }, "editing candidates omit the header")
         let suggestion = texts.first { $0.accessibilityIdentifier() == "suggestion" }!
-        precondition(footer.font?.pointSize == 12 * points / 18 && heading.font?.pointSize == 12 * points / 18, "footer and title scale")
+        precondition(footer.font?.pointSize == points * 2 / 3, "footer scales")
         precondition(fontSize(suggestion) == points, "suggestion stays at the candidate size")
         let composition = descendants(panel.contentView!, of: CompositionLine.self)
         precondition(composition.count == 1 && composition[0].frame.height >= points, "floating composition scales")
-        // 頁尾、標題、補全、浮動組字與候選彼此不重疊，也都在面板裡（換行的頁尾不被截斷）。
-        let all = frames([heading, footer, suggestion, composition[0]]) + [rowFrames.reduce(rowFrames[0]) { $0.union($1) }]
+        // 頁尾、標題、補全、浮動組字與候選彼此不重疊，也都在面板裡。
+        let all = frames([footer, suggestion, composition[0]]) + [rowFrames.reduce(rowFrames[0]) { $0.union($1) }]
         precondition(noOverlap(all) && all.allSatisfy { panel.contentView!.bounds.contains($0.insetBy(dx: 0.5, dy: 0.5)) },
                      "\(layout) \(points)pt lines must not overlap or clip: \(all)")
         precondition(footer.frame.height >= footer.intrinsicContentSize.height - 0.5, "footer is not cut off")
         // 放大的多排、橫排：選字鍵＋候選不在格子裡折行（#396；縮字級而不是折行）。沒有附註的格子只有一行字。
-        if layout != "vertical", requested > 18 {
+        if layout != "vertical", requested > CandidateSize.standard {
             let line = ceil(NSFont.systemFont(ofSize: points).boundingRectForFont.height)
             for row in rows where !(row.accessibilityLabel() ?? "").contains("近音") {
                 let field = descendants(row, of: NSTextField.self)[0]
@@ -466,20 +481,20 @@ for points: CGFloat in [18, 24, 32] {
     precondition(hintLabel.font?.pointSize == points && panel.frame.height > points, "the 中／英 hint scales")
     try save("size-\(Int(points))-hint.png")
 }
-precondition(heights[18]! < heights[24]! && heights[24]! < heights[32]!, "larger sizes make a taller window: \(heights)")
+precondition(heights[CandidateSize.standard]! < heights[24]! && heights[24]! < heights[32]!, "larger sizes make a taller window: \(heights)")
 // 比螢幕還高時縮小字級重排，最後一列候選與頁碼不被截掉（引擎回報的上限 64 點、直排十個候選加提示）。
 CandidateSize.fontSize = 64
 let huge = try JSONDecoder().decode(Snapshot.self, from: Data(sizedJSON.replacingOccurrences(of: " COLUMNS", with: "").utf8))
 panel.show(huge, at: NSRect(x: bounds.midX, y: bounds.midY, width: 1, height: 20), composition: true)
 panel.contentView!.layoutSubtreeIfNeeded()
 precondition(bounds.contains(panel.frame) && panel.contentView!.fittingSize.height <= bounds.height, "an oversized panel shrinks to fit: \(panel.frame)")
-precondition(descendants(panel.contentView!, of: NSTextField.self).contains { $0.stringValue.hasPrefix("1 / 4") }, "the footer is still there")
+precondition(descendants(panel.contentView!, of: NSTextField.self).contains { $0.stringValue.hasPrefix("1/4 頁") }, "the footer is still there")
 // 提示收起、換成短的快照後長回要求的字級（存的是要求的字級，不是上次縮到的）。
 let tight = try JSONDecoder().decode(Snapshot.self, from: Data(#"{"handled":true,"cursor":{"utf16":0},"mode":"zhuyin","candidates":{"items":[{"id":1,"text":"世界","key":"1"}],"page":0,"pages":1,"highlight":0}}"#.utf8))
 panel.show(tight, at: NSRect(x: bounds.midX, y: bounds.midY, width: 1, height: 20))
 precondition(panel.fittedPoints == 64, "a short panel grows back to the requested size: \(String(describing: panel.fittedPoints))")
-precondition(CandidatePanel.ladder(32) == [32, 30, 28, 26, 24, 22, 20, 18] && CandidatePanel.ladder(25) == [25, 23, 21, 19, 18]
-             && CandidatePanel.ladder(18) == [18] && CandidatePanel.ladder(12) == [12], "size ladder")
+precondition(CandidatePanel.ladder(32) == [32, 30, 28, 26, 24, 22, 20, 18, 16] && CandidatePanel.ladder(25) == [25, 23, 21, 19, 17, 16]
+             && CandidatePanel.ladder(CandidateSize.standard) == [CandidateSize.standard] && CandidatePanel.ladder(12) == [12], "size ladder")
 // 從哪一級開始找都得到同一個字級，跟從最大一級往下找相同；從上次的字級開始只排一次。
 let ladder32 = CandidatePanel.ladder(32)
 for box in [NSSize(width: 2000, height: 2000), NSSize(width: 1024, height: 708), NSSize(width: 700, height: 500), NSSize(width: 300, height: 300)] {
@@ -494,7 +509,8 @@ for box in [NSSize(width: 2000, height: 2000), NSSize(width: 1024, height: 708),
 precondition(CandidatePanel.overflows(NSSize(width: 10, height: 901), NSRect(x: 0, y: 0, width: 1440, height: 900))
              && !CandidatePanel.overflows(NSSize(width: 1440, height: 900), NSRect(x: 0, y: 0, width: 1440, height: 900)), "overflow check")
 CandidateSize.fontSize = CandidateSize.standard
-precondition(CandidateSize.fontSize(from: [:]) == 18 && CandidateSize.fontSize(from: ["candidate_font_size": "32"]) == 32
+precondition(CandidateSize.fontSize(from: [:]) == CandidateSize.standard
+             && CandidateSize.fontSize(from: ["candidate_font_size": "18"]) == 16 && CandidateSize.fontSize(from: ["candidate_font_size": "32"]) == 32
              && CandidateSize.fontSize(from: ["candidate_font_size": "2"]) == 12, "info parsing defaults and clamps")
 // 位置：下方放得下放下方；放不下、上方放得下放上方；上下都放不下時放空間大的一邊再推回螢幕內（不再一律往上、推回來蓋住游標）。
 let screenBox = NSRect(x: 0, y: 0, width: 1440, height: 875)
