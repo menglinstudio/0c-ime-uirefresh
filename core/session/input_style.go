@@ -360,7 +360,7 @@ func (s *Session) cycleStyleCandidate(delta int) {
 		limit = c.split
 	}
 	if c.raw && c.split == 0 {
-		limit--
+		limit = c.rawIndex()
 	}
 	if limit <= 0 {
 		s.cand = nil

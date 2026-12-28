@@ -53,21 +53,6 @@ static bool ordered(const char *raw) {
     return compose(raw,&c,&ok) && ok;
 }
 
-bool mixed_keys_second(const char *keys, bool single) {
-    size_t n=strlen(keys);
-    if (n<2) return false;
-    if (n>4) return true; // 重按改錯，仍讓使用者選回完整按鍵
-    // 手選一聲可能沒有按空白，這時末鍵仍是注音的一部分。
-    if (!strchr(" 6347",keys[n-1])) return !ordered(keys);
-    char base[5];
-    memcpy(base,keys,n);
-    base[n-1]=0;
-    if (!ordered(base)) return true;
-    if (!single) return false;
-    if (keys[n-1]!=' ') return token(keys)==KEYS || strspn(keys,"0123456789")==n;
-    return strspn(base,"0123456789")==n-1 || !strcmp(base,".") || !strcmp(base,",");
-}
-
 static bool reachable_from(mixed_context ctx, zc_syllable y, size_t minimum) {
     if (!*y.text) return false;
     zc_syllable saved=ctx.left[ctx.n];

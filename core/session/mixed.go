@@ -584,7 +584,7 @@ func (s *Session) finishMixedTone(key string) bool {
 }
 
 // keepMixedSyllable 把畫面顯示成注音的待定按鍵加上 tone 原樣留成注音（insertSyllableLiteral），記下原按鍵 keys：
-// 在留下的注音上按 ↓，第二項是原按鍵（c␣，比照 #162 的 20␣），選了變回英數。周圍已顯示的字照 flushMixed 保留。
+// 在留下的注音上按 ↓，第一頁末位是原按鍵（c␣，比照 #162 的 20␣），選了變回英數。周圍已顯示的字照 flushMixed 保留。
 // 待定按鍵沒有顯示成注音時不動，回傳 false。
 func (s *Session) keepMixedSyllable(tone rune, keys string) bool {
 	c, ok := s.mixedPending(s.mixedText())
@@ -1023,7 +1023,7 @@ const mixedLateLetterRatio = 3
 // （#119：我＋8x4 是我辣、我＋0b6 是我然），但聲母自己就成音節的（ㄔ ㄕ ㄖ ㄗ ㄘ ㄙ：t g b y h n）會先被 numberThenSyllable 切成
 // 「數字＋字」：檢＋8t6 是「檢8持」不是檢查，我＋9y4 是「我9字」不是我在。這兩種讀法都說得通（第＋9h4 的「第9次」、上午＋8g6 的
 // 「上午8時」是真的數字），所以比機率：照位置組的字接在前面那段中文後面的機率，對 alone（聲母自己的音節）接在數字後面的機率。
-// 後者不到前者的 mixedLateLetterRatio 倍就照位置組字，↓ 第二個是原按鍵（#274）。
+// 後者不到前者的 mixedLateLetterRatio 倍就照位置組字，↓ 第一頁末位是原按鍵（#274）。
 // 照舊的：句首、空白、英文、標點後面（數字開頭的多半真的是數字，8持、9次）；緊接字面數字的（30次 的 0h4）；輕聲找不到字改讀一聲的；
 // 接空白的一聲（緊接中文本來就照位置組字：我＋8t␣ 是我差）；聲母自己不成音節的（本來就不走這裡）。
 func (s *Session) lateLetterInitial(raw string, tone rune, alone zhuyin.Syllable) bool {
@@ -1195,35 +1195,6 @@ func (s *Session) keysInSyllableOrder(keys string) bool {
 	return true
 }
 
-// positionalKeysIn（#274）：[pos, pos+length) 有字是中英混打照位置組出來的：去掉結尾的聲調鍵或空白後，
-// 按鍵不照聲母、介音、韻母的順序（#119 的 k27、i16，#256 的 2/u4、u2/4、9j4）。照順序打的（ji3、ru04）不算。
-func (s *Session) positionalKeysIn(pos, length int) bool {
-	for at := pos; at < pos+length; at++ {
-		keys := s.mixedKeys[at]
-		if keys == "" {
-			continue
-		}
-		if sym, ok := s.layout.Symbol(rune(keys[len(keys)-1])); keys[len(keys)-1] == ' ' || ok && zhuyin.ClassOf(sym) == zhuyin.Tone {
-			keys = keys[:len(keys)-1]
-		}
-		if keys != "" && !s.keysInSyllableOrder(keys) {
-			return true
-		}
-	}
-	return false
-}
-
-// digitAfterAlnumKeys（#249）：at 是數字鍵開頭打出的字，緊接在照字面的數字後面（h264 的 2k7、Q2 的 2k7，mixedAfterAlnum 從數字裡切開）：
-// 前面的數字可能還是型號的一部分，比照 #241 的 RX104 辦，↓ 的原按鍵排第二個。
-func (s *Session) digitAfterAlnumKeys(at int) bool {
-	keys := s.mixedKeys[at]
-	if keys == "" || keys[0] < '0' || keys[0] > '9' || at == 0 || !s.literals[at-1] {
-		return false
-	}
-	prev := s.syls[at-1]
-	return len(prev) == 1 && prev[0] >= '0' && prev[0] <= '9'
-}
-
 // mixedLiteralPrefix 判斷聲調前的按鍵能否在 at 切開：前段留原樣、後段組成中文。前段可以是英文單字，
 // 也可以是數字或標點（2024ru04 → 2024建，,ji3 → ,我；標準排列的 , . / ; - 與 1 2 5 8 9 0 都是注音鍵），
 // 或英文單字接數字／標點（iphone15ru04）。前段以數字或標點結尾時，後段必須有字母，
@@ -1316,7 +1287,7 @@ func (s *Session) mixedSpaceReading() (int, zhuyin.Syllable, bool) {
 
 // digitWord（#162）：只用數字鍵、照聲母韻母的順序打完，一聲自己就是字的按鍵（標準排列的 20 ㄉㄢ 單、18 ㄅㄚ 八、
 // 10 ㄅㄢ 班、5 ㄓ 之、8 ㄚ 啊）接空白，不論在句首或接在中文、空白、英文、數字後面，都照一般一聲出字，字由解碼依
-// 前後文決定；要數字按 Enter（2 0 Enter 送出 20），出字後 ↓ 第二個候選是原按鍵。看的是字典裡有沒有這個單音節的字，
+// 前後文決定；要數字按 Enter（2 0 Enter 送出 20），出字後 ↓ 第一頁末位是原按鍵。看的是字典裡有沒有這個單音節的字，
 // 不是固定的鍵表：1 ㄅ、2 ㄉ 自己組不成字，照舊是數字；拼不成音節的（2026、100、12、15）也是數字。
 // 按鍵順序顛倒（05、81，日期與編號常見）不算；前面緊接著字面數字或數字標點時（318 的 18：3 是聲調鍵先照字面送出，
 // 3.18 的 .18）是更長的數字的一部分，照舊。標點鍵只有 punctKeyWord 的 . ㄡ、, ㄝ 比照辦理。
@@ -1330,7 +1301,7 @@ func (s *Session) digitWord(raw string, tone rune) bool {
 }
 
 // punctKeyWord（#187）：標準排列單獨一個 . ㄡ 或 , ㄝ，在句首或接在空白、中文、全形標點後面時，跟 digitWord 的數字鍵
-// 一樣接空白出一聲的字（. 歐，. 5. tk 是歐洲車），要標點按 Enter，出字後 ↓ 第二個候選是原按鍵。緊接在字面的英文字、
+// 一樣接空白出一聲的字（. 歐，. 5. tk 是歐洲車），要標點按 Enter，出字後 ↓ 第一頁末位是原按鍵。緊接在字面的英文字、
 // 數字或半形標點後面（Tab 補完的 hello 後打的句點、3. 1, 的編號）照舊是標點。其他標點鍵不比照：; ㄤ（骯）、/ ㄥ（鞥）是罕用字，
 // 「A / B」「a ; b」與程式碼常見；- ㄦ 是條列（「- 我」）。字典裡沒有這個一聲字時（, 在內附字典沒有 ㄝ）照舊是標點。
 func (s *Session) punctKeyWord(raw string) bool {
@@ -1354,7 +1325,7 @@ func (s *Session) punctKeyWord(raw string) bool {
 //
 // 其餘（53 只、54 至、84 阿、104 辦）照舊，跟常見注音輸入法的混打一樣按下聲調就出字。緊接在中文後面的
 // 反序按鍵也出字（#190：大概這麼 824 → 大、中英混 823 → 打）：一般注音模式與接空白的一聲本來就不看順序，
-// 中文後面緊接著打、又會這樣組成反序音節的數字很少（語料 24,383 次中 23 次）；要數字按 ↓ 選第二項的原按鍵。
+// 中文後面緊接著打、又會這樣組成反序音節的數字很少（語料 24,383 次中 23 次）；要數字按 ↓ 選第一頁末位的原按鍵。
 func (s *Session) digitToneNumber(raw string, tone rune) bool {
 	if raw == "" || strings.ContainsFunc(raw, unicode.IsLetter) || !strings.ContainsFunc(raw, unicode.IsDigit) {
 		return false
@@ -1499,23 +1470,6 @@ func (s *Session) settleTokenAn() {
 func (s *Session) literalDigitBefore() bool {
 	at := s.cursor - 1
 	return at >= 0 && s.literals[at] && len(s.syls[at]) == 1 && s.syls[at][0] >= '0' && s.syls[at][0] <= '9'
-}
-
-// digitWordKeys：at 是只用數字鍵加空白打出的中文字（#134 的 5 之、#162 的 20 單），或只用數字鍵加聲調鍵打出的字
-// （#175：54 至、53 只），或單獨一個 . , 加空白打出的字（#187：. 歐），或 mp3、mp4（#249），↓ 的原按鍵排第二個。
-func (s *Session) digitWordKeys(at int) bool {
-	if at < 0 || at >= len(s.syls) || s.literals[at] {
-		return false
-	}
-	keys := s.mixedKeys[at]
-	if english.Alnum(keys) == english.AlnumKeysSecond {
-		return true
-	}
-	digits, ok := strings.CutSuffix(keys, " ")
-	if !ok && len(keys) > 1 && strings.ContainsAny(keys[len(keys)-1:], "3467") {
-		digits, ok = keys, true
-	}
-	return ok && digits != "" && (strings.Trim(digits, "0123456789") == "" || digits == "." || digits == ",")
 }
 
 // digitsReadAsChinese（#89、#114、#116）：含數字的待定按鍵接空白時，一聲組得成字，而且照字面不是數字寫法

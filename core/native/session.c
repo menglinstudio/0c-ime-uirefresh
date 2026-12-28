@@ -2267,16 +2267,12 @@ static bool candidates(zc_session *s, size_t at, size_t len) {
     }
     if (!graph && !near_candidates(s,a,b,at,len,first)) return false;
     if (b-a==1 && !zc_seg_active(s) && !shown_first(s,at,first)) return false;
-    size_t count=s->options-first;
     if (s->opt.mixed_input) {
         size_t bytes=0;
-        bool second=false;
         for (size_t i=at; i<at+len; ++i) {
             const char *keys=s->cells[i].keys;
             if (!*keys) { bytes=0; break; }
             bytes+=strlen(keys);
-            if (mixed_keys_second(keys,len==1) ||
-                (len==1 && at && *keys>='0' && *keys<='9' && digit_cell(&s->cells[at-1]))) second=true;
         }
         if (bytes) {
             char *word=malloc(bytes+1);
@@ -2290,13 +2286,7 @@ static bool candidates(zc_session *s, size_t at, size_t len) {
             bool ok=zc_offer(s,text(word),at,len,true);
             free(word);
             if (!ok) return false;
-            option *last=s->menu+s->options-1;
-            last->physical=true;
-            if (second && count>1) {
-                option saved=*last;
-                memmove(s->menu+first+2,s->menu+first+1,(count-1)*sizeof(option));
-                s->menu[first+1]=saved;
-            }
+            s->menu[s->options-1].physical=true;
         }
     }
     if (len!=1) return true;
@@ -2365,6 +2355,24 @@ static bool mixed_menu(zc_session *s) {
     return true;
 }
 
+// 合併詞與單字後才排第一頁。只移動主清單的原始按鍵，附帶的單字按鍵留在單字區。
+static void place_physical_keys(zc_session *s) {
+    size_t end=s->split ? s->split : s->options;
+    for (size_t i=0; i<end; ++i) {
+        if (!s->menu[i].physical) continue;
+        size_t target=(s->options<s->opt.candidate_page_size ? s->options : s->opt.candidate_page_size)-1;
+        option saved=s->menu[i];
+        if (i>target) {
+            memmove(s->menu+target+1,s->menu+target,(i-target)*sizeof(option));
+        } else if (i<target) {
+            memmove(s->menu+i,s->menu+i+1,(target-i)*sizeof(option));
+            if (s->split && target>=s->split) --s->split;
+        }
+        s->menu[target]=saved;
+        return;
+    }
+}
+
 static bool syllable_menu(zc_session *s, size_t start) {
     cell c=s->cells[start];
     s->menu_kind=SYLLABLE_MENU;
@@ -2404,9 +2412,12 @@ static bool anchored(zc_session *s, size_t anchor, size_t len, bool before) {
     size_t at=before ? anchor-len : anchor;
     for (size_t j=at; j<at+len; ++j) if (*s->cells[j].literal) return true;
     if (!candidates(s,at,len)) return false;
-    if (len==1 || !s->options) return true;
-    s->split=s->options;
-    return candidates(s,before ? anchor-1 : anchor,1);
+    if (len>1 && s->options) {
+        s->split=s->options;
+        if (!candidates(s,before ? anchor-1 : anchor,1)) return false;
+    }
+    place_physical_keys(s);
+    return true;
 }
 
 static size_t unit_start(const zc_session *s, size_t pos) {
@@ -2505,7 +2516,11 @@ static bool open_menu(zc_session *s, size_t length) {
     bool before = s->opt.candidate_before_cursor || s->cursor==s->n;
     size_t pos = before && s->cursor ? s->cursor-1 : s->cursor;
     size_t start=syllable_at(s,pos);
-    if (start!=SIZE_MAX && !s->cells[start].unfinished) return syllable_menu(s,start);
+    if (start!=SIZE_MAX && !s->cells[start].unfinished) {
+        if (!syllable_menu(s,start)) return false;
+        place_physical_keys(s);
+        return true;
+    }
     if (*s->cells[pos].literal) return symbol_menu(s,pos,false);
     size_t anchor=pos+before;
     if (length) {
@@ -3518,7 +3533,10 @@ static bool cycle_candidate(zc_session *s, bool back) {
     } else if (!open_menu(s,0)) return false;
     if (!s->options) return true;
     size_t limit=s->split ? s->split : s->options;
-    if (!s->split && word_menu(s) && s->menu[limit-1].raw) --limit;
+    if (!s->split && word_menu(s) && s->menu[limit-1].raw) {
+        if (s->menu[limit-1].physical) --limit;
+        if (limit && s->menu[limit-1].raw) --limit;
+    }
     if (!limit) { zc_close_menu(s); return true; }
     if (!continuing) {
         option o=s->menu[0];

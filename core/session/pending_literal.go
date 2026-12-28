@@ -259,22 +259,23 @@ func (s *Session) openSyllableLiteral(p pendingLiteral) {
 			items = append(items, string(syl.WithTone(tone)))
 		}
 	}
-	// 中英混打原樣留下的注音（c␣ 的 ㄏ，#190）：原按鍵排第二個，選了變回英數（比照 #162 出字後的原按鍵）。
-	keys := s.mixedKeys[p.start]
-	if keys != "" {
-		items = slices.Insert(items, 1, keys)
-	}
 	// 音節自己有字時（選過的注音文讓 5␣ 出 ㄓ、t␣ 出 ㄔ，或從這裡換成有字的 ㄓˋ，#296），各聲調後面接著列這個讀音的字，
 	// 選了換回一般的字（selectSyllableChar）；不列的話這格只剩原按鍵可選，回不到平常出的「之」。
 	from := len(items)
-	items = append(items, s.syllableChars(syl, p.start)...)
+	chars := s.syllableChars(syl, p.start)
+	items = append(items, chars...)
+	keys := s.mixedKeys[p.start]
+	at := min(len(items), s.pageSize()-1)
+	if keys != "" {
+		items = slices.Insert(items, at, keys)
+	}
 	s.openSymbols(items, p.start, p.end()+p.mark()-p.start, false)
 	s.cand.syllable = &p
-	if len(items) > from {
+	if len(chars) > 0 {
 		s.cand.chars = from
 	}
 	if keys != "" {
-		s.cand.keyLiterals = map[int]string{1: keys}
+		s.cand.keyLiterals = map[int]string{at: keys}
 	}
 }
 
@@ -292,7 +293,7 @@ func (s *Session) syllableChars(syl zhuyin.Syllable, at int) []string {
 	return out
 }
 
-// selectSyllableChar 把原樣音節換回一般音節並鎖定選的字 word，原按鍵（5␣）照舊記在這格，↓ 第二項仍是它。
+// selectSyllableChar 把原樣音節換回一般音節並鎖定選的字 word，原按鍵（5␣）照舊記在這格，↓ 第一頁末位仍是它。
 // 這格是選過的注音文時，選了字就是不要注音：提交時跟選回原按鍵一樣讓紀錄消失（zhuyinKeyDeclined）。
 func (s *Session) selectSyllableChar(p pendingLiteral, start, length int, word string) {
 	keys := s.mixedKeys[start]

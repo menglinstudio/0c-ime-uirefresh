@@ -38,7 +38,7 @@ type candState struct {
 	cursor        int             // 反白的候選（items 的索引）；頁碼由它推得
 	literal       bool            // 符號選單：插入或替換字面文字，不作為詞彙學習
 	pending       bool            // 選取後消耗尚未完成的注音；取消時保留
-	raw           bool            // 一音節漢字候選的最後一項是原樣注音
+	raw           bool            // 單字候選含原樣注音
 	matched       []string        // 與 items 等長（或 nil）：近音候選在詞庫中的讀音，原音為空字串
 	labels        []string        // 開啟候選時算一次的顯示原因；不隨反白或翻頁改變
 	english       bool            // 英文模式的自動補字候選
@@ -55,15 +55,17 @@ type candState struct {
 	symbols       string // 反引號符號選單的目前分頁（#290）；空字串表示不是符號選單
 	// split > 0 時是混合清單（#161）：items[:split] 是 start/length 的詞，items[split:] 接著列
 	// 游標那個字（位置 single）的單字候選，翻頁就看得到，不必先按 Tab 換到單字。
-	split  int
-	single int
+	split    int
+	single   int
+	wordKeys int // 跨到單字區的整詞原始按鍵位置加一，0 表示沒有
 }
 
 func (s *Session) candidatePage() int { return s.cand.cursor / s.pageSize() }
 
 // span 回報第 id 項候選替換的組字範圍：混合清單的單字項目只替換游標那個字。
 func (c *candState) span(id int) (start, length int) {
-	if c.split > 0 && id >= c.split {
+	// 整詞只有原始按鍵時，移到頁尾後單字區會從第 0 格開始。
+	if (c.split > 0 || c.wordKeys > 0) && id >= c.split && id+1 != c.wordKeys {
 		return c.single, 1
 	}
 	return c.start, c.length
@@ -1654,11 +1656,58 @@ func (s *Session) openAnchored(anchor, length int, before bool) bool {
 		s.appendSingles(single)
 	}
 	s.cand.before = before
+	s.cand.placePhysicalKeys(s.pageSize())
+	s.cand.labels = s.candidateLabels(s.cand)
+	s.labelSpatial()
 	return true
 }
 
+// 單字區的原樣注音在最末，只有原始按鍵移到整份清單末尾時才會往前一格。
+func (c *candState) rawIndex() int {
+	if !c.raw {
+		return -1
+	}
+	last := len(c.items) - 1
+	if c.keyLiterals[last] != "" {
+		return last - 1
+	}
+	return last
+}
+
+// 合併後只移動主清單的原始按鍵。整詞跨過分界時，單字仍只替換游標旁的一個字。
+func (c *candState) placePhysicalKeys(size int) {
+	for from, keys := range c.keyLiterals {
+		if c.split > 0 && from >= c.split {
+			continue
+		}
+		to := min(size, len(c.items)) - 1
+		if from == to {
+			return
+		}
+		item := c.items[from]
+		c.items = slices.Insert(slices.Delete(c.items, from, from+1), to, item)
+		if c.matched != nil {
+			c.matched = slices.Insert(slices.Delete(c.matched, from, from+1), to, "")
+		}
+		delete(c.keyLiterals, from)
+		if c.split > 0 && to >= c.split {
+			c.split--
+			c.wordKeys = to + 1
+			// 移動範圍內的單字原始按鍵跟著單字往前一格。
+			for id, single := range c.keyLiterals {
+				if id <= to {
+					delete(c.keyLiterals, id)
+					c.keyLiterals[id-1] = single
+				}
+			}
+		}
+		c.keyLiterals[to] = keys
+		return
+	}
+}
+
 // appendSingles 把位置 at 的單字候選接在目前詞長的候選後面，成為一張清單（#161）。
-// 兩段各自查詢、各自算顯示原因，所以排序、近音附註、原始按鍵與原樣注音都與單獨開啟時相同。
+// 兩段各自查詢，合併後再排原始按鍵與計算顯示原因。
 func (s *Session) appendSingles(at int) {
 	words := s.cand
 	s.singlesOnly = true // 自動切字：按鍵圖上一個音節的鍵也排得進多字的詞，這裡只要單字（nineCandidates）
@@ -1678,11 +1727,10 @@ func (s *Session) appendSingles(at int) {
 		words.matched = matched
 	}
 	words.items = append(words.items, singles.items...)
-	words.labels = append(words.labels, singles.labels...)
 	for id, keys := range singles.keyLiterals {
 		words.keyLiterals[split+id] = keys
 	}
-	words.raw = singles.raw // 最後一項是單字的原樣注音
+	words.raw = singles.raw
 	words.split, words.single = split, at
 }
 
@@ -1755,21 +1803,13 @@ func (s *Session) openAt(pos, length int) bool {
 	if length == 1 {
 		items, matched = s.shownReachable(items, matched, pos) // 組字條上的字只在詞裡才有這個讀音（#381）
 	}
-	// Keep physical keys recoverable without creating Chinese-word preferences.
-	// The ordinary raw-zhuyin candidate remains last for existing clients.
+	// 原始按鍵先放在各段候選後面，合併後才決定第一頁末位。
 	keyLiterals := map[int]string{}
 	if keys := s.originalMixedKeys(pos, length); keys != "" {
-		// 只用數字鍵出的字（#134 的 5 之、#162 的 20 單）要數字的人多；照位置組出的字（#274：i16 博、k27 的、u2/4 定）
-		// 是引擎替使用者改的順序，同音字多時原按鍵在最後一頁找不到；型號後面數字鍵開頭的字（#249：h264 的、Q2 的）
-		// 前面的數字也可能還是型號。這些原按鍵都排第二個，第一個仍是目前的字。
-		at := len(items)
-		if at > 1 && (length == 1 && (s.digitWordKeys(pos) || s.digitAfterAlnumKeys(pos)) || s.positionalKeysIn(pos, length)) {
-			at = 1
-		}
-		keyLiterals[at] = keys
-		items = slices.Insert(items, at, rawCandidate(keys))
+		keyLiterals[len(items)] = keys
+		items = append(items, rawCandidate(keys))
 		if matched != nil {
-			matched = slices.Insert(matched, min(at, len(matched)), "")
+			matched = append(matched, "")
 		}
 	}
 	if length == 1 {
@@ -1782,8 +1822,6 @@ func (s *Session) openAt(pos, length int) bool {
 		return false
 	}
 	s.cand = &candState{start: pos, length: length, items: items, raw: length == 1, matched: matched, keyLiterals: keyLiterals}
-	s.cand.labels = s.candidateLabels(s.cand)
-	s.labelSpatial()
 	return true
 }
 
@@ -1861,7 +1899,7 @@ func (s *Session) selectCandidate(id int) bool {
 	if s.cand.mixed {
 		return s.selectMixed(id)
 	}
-	if s.cand.literal || s.cand.keyLiterals[id] != "" || s.cand.raw && id == len(s.cand.items)-1 {
+	if s.cand.literal || s.cand.keyLiterals[id] != "" || id == s.cand.rawIndex() {
 		return s.selectLiteral(id)
 	}
 	start, length := s.cand.span(id)
