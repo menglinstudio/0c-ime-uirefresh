@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/0c-biggo/0c-ime/internal/filelock"
@@ -216,7 +217,15 @@ func (s *State) failed(version string) bool {
 // Path 是狀態檔位置。
 func Path(base string) string { return filepath.Join(base, "update", "state.json") }
 
-// Load 讀取狀態；不存在時建立新的安裝識別碼與預設（自動）模式。
+// macOS 的新安裝與未指定模式的舊設定預設由使用者決定是否下載、安裝。
+func defaultMode() string {
+	if runtime.GOOS == "darwin" {
+		return ModeManual
+	}
+	return ModeAuto
+}
+
+// Load 讀取狀態，保留已選的更新方式。首次使用時建立安裝識別碼。
 func Load(base string) (*State, error) {
 	b, err := os.ReadFile(Path(base))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -224,7 +233,7 @@ func Load(base string) (*State, error) {
 		if _, err := rand.Read(id); err != nil {
 			return nil, err
 		}
-		return &State{Schema: 1, InstallID: hex.EncodeToString(id), Mode: ModeAuto, Stage: StageIdle}, nil
+		return &State{Schema: 1, InstallID: hex.EncodeToString(id), Mode: defaultMode(), Stage: StageIdle}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -237,7 +246,7 @@ func Load(base string) (*State, error) {
 		return nil, errors.New("unsupported update state")
 	}
 	if s.Mode == "" {
-		s.Mode = ModeAuto
+		s.Mode = defaultMode()
 	}
 	if s.Stage == "" {
 		s.Stage = StageIdle
