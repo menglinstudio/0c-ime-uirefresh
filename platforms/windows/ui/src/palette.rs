@@ -15,7 +15,8 @@ pub struct Palette {
     pub background: u32,
     pub text: u32,
     pub hint: u32,
-    pub border: u32,
+    pub ring: u32,
+    pub ring_alpha: u8,
     pub selection: u32,
     pub selected_text: u32,
     /// 一次性提示（#123「已加入詞庫：…」）的字色：一般主題用強調色，高對比用使用者的文字色。
@@ -23,16 +24,35 @@ pub struct Palette {
     pub color_fonts: bool,
 }
 
+// oklch(58.8% 0.158 241.966) 裁切至 sRGB #0084D1，Windows COLORREF 以 BGR 儲存。
+const SELECTION_BLUE: u32 = 0xD18400;
+
 impl Palette {
+    pub fn key_color(&self, selected: bool) -> u32 {
+        if !self.color_fonts {
+            return if selected { self.selected_text } else { self.text };
+        }
+        if selected {
+            // 白色 48% 疊在反白底色上，GDI 文字使用不透明的 COLORREF。
+            let channel = |shift: u32| (((self.selection >> shift) & 255) * 52 + 255 * 48 + 50) / 100;
+            channel(0) | (channel(8) << 8) | (channel(16) << 16)
+        } else if self.background == 0xFFFFFF {
+            0x858585 // black/48
+        } else {
+            0x8B8B8B // white/48 疊在 #202020
+        }
+    }
+
     pub fn standard(dark: bool) -> Self {
         if dark {
             Self {
                 background: 0x202020,
                 text: 0xF2F2F2,
                 hint: 0xB3B3B3,
-                border: 0x707070,
-                selection: 0xFFCF9B,
-                selected_text: 0x181818,
+                ring: 0xFFFFFF,
+                ring_alpha: 38, // white/15
+                selection: SELECTION_BLUE,
+                selected_text: 0xFFFFFF,
                 notice: 0xFFCF9B,
                 color_fonts: true,
             }
@@ -41,8 +61,9 @@ impl Palette {
                 background: 0xFFFFFF,
                 text: 0x202020,
                 hint: 0x606060,
-                border: 0xB0B0B0,
-                selection: 0xB86600,
+                ring: 0,
+                ring_alpha: 31, // black/12
+                selection: SELECTION_BLUE,
                 selected_text: 0xFFFFFF,
                 notice: 0xB86600,
                 color_fonts: true,
@@ -54,7 +75,8 @@ impl Palette {
             background,
             text,
             hint: text,
-            border: text,
+            ring: text,
+            ring_alpha: 255,
             selection,
             selected_text,
             notice: text,
@@ -140,6 +162,6 @@ mod tests {
             (p.background, p.text, p.selection, p.selected_text),
             (0x001122, 0xF0FFFF, 0x335500, 0xEECCFF)
         );
-        assert_eq!((p.hint, p.border, p.notice), (p.text, p.text, p.text));
+        assert_eq!((p.hint, p.ring, p.notice), (p.text, p.text, p.text));
     }
 }

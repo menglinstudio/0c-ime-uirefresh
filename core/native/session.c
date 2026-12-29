@@ -2448,6 +2448,20 @@ static bool symbol_menu(zc_session *s, size_t pos, bool full) {
     if (!group) return true;
     for (; *group; ++group)
         if (strcmp(*group,current) && !zc_offer(s,text(*group),at,len,true)) return false;
+    // 只在同組標點末尾追加，保留既有選字鍵與順序。
+    if (s->opt.extended_punctuation) {
+        static const char *const comma[]={"　","《","〈","＜",NULL};
+        static const char *const period[]={"……","　","‧","·","》","〉","＞",NULL};
+        const char *const *extra=!strcmp(current,"，") ? comma : !strcmp(current,"。") ? period : NULL;
+        for (; extra && *extra; ++extra) {
+            if (!zc_offer(s,text(*extra),at,len,true)) return false;
+            // 空格沒有可見字形，用一般候選的附註欄說明。
+            if (!strcmp(*extra,"　")) {
+                s->menu[s->options-1].note=copy_word(text("全形空格"));
+                if (!s->menu[s->options-1].note) return false;
+            }
+        }
+    }
     return true;
 }
 

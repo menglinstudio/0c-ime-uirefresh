@@ -5,6 +5,7 @@
 void zc_root_options(zc_options *o) {
     // 字母是字根，標點與數字的分配同拼音鍵盤，不受使用者的注音排列影響。
     o->layout=ZC_PINYIN;
+    o->extended_punctuation=false;
     // 字根碼沒有聲調與近音。
     o->toneless=o->abbreviation=o->mixed_input=o->mixed_with_toneless=o->nine_segment=false;
     o->fuzzy_select=o->fuzzy_auto=0;

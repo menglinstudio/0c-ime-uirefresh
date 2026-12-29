@@ -70,6 +70,7 @@ typedef struct {
     const char *selection_keys; // 建立時複製選字鍵（每頁個數或 10 個），無效或 NULL 時用 1234567890
     unsigned candidate_columns; // 0 或 1 直排，2..5 多排，大於 5（目前傳 10，快照回報每頁個數 8、9 或 10）橫排
     bool candidate_before_cursor;
+    bool extended_punctuation; // 注音的「，」「。」候選追加書名號、全形空格等符號
     unsigned candidate_page_size; // 8、9 或預設 10
     const zc_punctuator *punct; // 借用至 session 結束，NULL 表示停用補標點
     const zc_rerank_options *rerank; // 借用唯讀設定與字表，NULL 時只用統計解碼
