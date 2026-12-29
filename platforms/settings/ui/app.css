@@ -58,10 +58,8 @@
     --accent-soft: #3d2820;
   }
 }
-* { box-sizing: border-box; }
 html, body { height: 100%; }
 body {
-  margin: 0;
   background: var(--bg);
   color: var(--text);
   /* 繁體中文字型排在前面：system-ui 常解析成只有拉丁字的字型，中文字就交給 fontconfig 任選，可能挑到日文版字形。 */
