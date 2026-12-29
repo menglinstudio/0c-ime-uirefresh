@@ -1,0 +1,9 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./search.tsx";
+@source "./components/liquid-glass/glass-badge.tsx";
+@source "./components/liquid-glass/glass-input.tsx";
+@source "./components/liquid-glass/glass-layer.tsx";
+@source "./components/liquid-glass/controls/Switch.tsx";
+@source "./components/liquid-glass/controls/shared.ts";

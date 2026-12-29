@@ -508,6 +508,15 @@
     if (values.length === 2 && values.includes('off')) {
       const on = values.find((v) => v !== 'off');
       const checked = view.checked;
+      if (page === 'mode') {
+        return window.ZcModeSwitches.mount({
+          key: item.key, checked, disabled, title: ask ? LOCKED_TITLE : '',
+          onChange: (next) => {
+            const value = next ? on : 'off';
+            return ask ? ask(value) : change(item.key, value);
+          },
+        });
+      }
       return h('button', {
         type: 'button', class: ask ? 'switch locked' : 'switch', role: 'switch', 'aria-checked': String(checked), 'aria-labelledby': labelId,
         title: ask ? LOCKED_TITLE : null, 'data-focus': item.key, disabled,
@@ -566,7 +575,7 @@
     const hint = hintLine(item, view.toggle ? (view.checked ? (item.values || []).find((v) => v !== 'off') : 'off') : view.value);
     const help = window.ZcItemHelp.url(item);
     const input = control(item, locked);
-    if (hint) input.setAttribute('aria-describedby', hint.id);
+    if (hint) (input.querySelector('button[role="switch"]') || input).setAttribute('aria-describedby', hint.id);
     const description = input.classList.contains('tap-control') ? '在時限內放開 Shift，就會立刻切換。' : item.description;
     const node = row(
       h('div', {}, h('div', { class: 'label', id: 'label-' + item.key }, name),
@@ -1083,13 +1092,6 @@
     }
   }
 
-  function syncSearchBox() {
-    const input = searchInput();
-    const has = input.value !== '';
-    input.parentElement.classList.toggle('has-query', has);
-    document.getElementById('search-clear').hidden = !has;
-  }
-
   // 顯示結果頁。記下原本那一頁捲到哪裡，清除搜尋時還原。
   function openSearch() {
     if (find.open || !find.query.trim()) return;
@@ -1115,7 +1117,6 @@
   function onSearchInput() {
     if (find.composing) return;
     find.query = searchInput().value;
-    syncSearchBox();
     if (!find.query.trim()) {
       find.back = false;
       if (find.open) closeSearch(); else render();
@@ -1131,17 +1132,14 @@
 
   // 直接搜某個詞（找不到時的建議關鍵字）。
   function setQuery(word) {
-    const input = searchInput();
-    input.value = word;
     find.composing = false;
-    input.focus();
-    onSearchInput();
+    window.ZcSidebarSearch.setValue(word);
+    searchInput().focus();
   }
 
   function clearSearch() {
-    searchInput().value = '';
     find.composing = false;
-    onSearchInput();
+    window.ZcSidebarSearch.setValue('');
   }
 
   // ↑↓ 只換選取的那一列，不重畫整頁。
@@ -1268,9 +1266,9 @@
   }
 
   function initSearch() {
+    searchPlatform();
     const input = searchInput();
     document.querySelectorAll('.nav').forEach((button) => { find.titles[button.dataset.page] = button.textContent; });
-    input.maxLength = 60;
     input.addEventListener('input', onSearchInput);
     input.addEventListener('compositionstart', () => { find.composing = true; });
     input.addEventListener('compositionend', () => { find.composing = false; onSearchInput(); });
@@ -1281,7 +1279,6 @@
       if (from && from !== input && from.id !== 'search-back' && !input.parentElement.contains(from)) find.focus = { node: from, key: from.dataset ? from.dataset.focus || null : null };
       openSearch();
     });
-    document.getElementById('search-clear').addEventListener('click', () => { clearSearch(); input.focus(); });
     document.getElementById('search-back').addEventListener('click', () => { input.focus(); input.select(); });
     // 只攔 Ctrl＋F（macOS 是 ⌘F；Mac 的 Ctrl＋F 是文字框裡游標往前一格，不能搶）。其他鍵都不在這裡處理，
     // 「我的詞彙」等輸入框的按鍵照舊。
@@ -1294,13 +1291,11 @@
       event.preventDefault();
       focusSearch();
     });
-    searchPlatform();
   }
 
   // 快捷鍵提示照平台：macOS 是 ⌘F，其他是 Ctrl F。平台要等 app_info；之前先看瀏覽器回報的。
   function searchPlatform() {
-    setText(document.getElementById('search-key'), isMac() ? '⌘F' : 'Ctrl F');
-    searchInput().setAttribute('aria-keyshortcuts', isMac() ? 'Meta+F' : 'Control+F');
+    window.ZcSidebarSearch.render(isMac());
   }
 
   const RENDER = {
@@ -1352,6 +1347,7 @@
         if (heading) { heading.tabIndex = -1; heading.dataset.focus = 'heading'; }
       }
     }
+    window.ZcModeSwitches.releaseUnused();
     document.getElementById('page-search').hidden = !found;
     main.classList.toggle('searching', !!found);
     if (found) renderResults(found);

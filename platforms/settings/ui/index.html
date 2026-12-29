@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>靈犀注音設定</title>
 <link rel="stylesheet" href="preflight.css">
+<link rel="stylesheet" href="sidebar-search.css">
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="input-controls.css">
 </head>
@@ -14,10 +15,7 @@
     <div class="brand"><img src="icon.png" alt="" width="32" height="32"><span>靈犀注音</span></div>
     <div class="search" role="search">
       <label class="sr-only" for="search-input">搜尋設定</label>
-      <svg class="search-icon" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"></circle><path d="M10.5 10.5 14 14"></path></svg>
-      <input id="search-input" class="search-input" type="search" placeholder="搜尋設定" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" aria-controls="search-results">
-      <kbd id="search-key" class="search-key" aria-hidden="true">Ctrl F</kbd>
-      <button type="button" id="search-clear" class="search-clear" tabindex="-1" aria-label="清除搜尋" hidden><svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 2l6 6M8 2l-6 6"></path></svg></button>
+      <div id="sidebar-search"></div>
     </div>
     <nav class="navlist" aria-label="設定頁面">
       <button type="button" class="nav" data-page="overview">總覽</button>
@@ -63,6 +61,7 @@
 <script src="input-controls.js"></script>
 <script src="item-help.js"></script>
 <script src="search.js"></script>
+<script src="sidebar-search.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
