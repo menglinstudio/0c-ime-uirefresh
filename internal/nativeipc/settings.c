@@ -314,8 +314,10 @@ static bool decode(zc_settings *cfg, json *obj) {
     o->english_autocomplete=on(v,ENGLISH);
     o->disable_emoji=!strcmp(v.value[EMOJI],"off");
     o->hide_equals=!on(v,EQUALS);
+#if defined(__APPLE__) || defined(_WIN32)
+    o->extended_punctuation=true;
+#endif
 #ifdef __APPLE__
-    o->macos_punctuation=true;
     cfg->caps_setting=on(v,CAPS) && o->style.caps_lower;
     o->caps_lock_english=true;
 #else

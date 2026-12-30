@@ -2459,8 +2459,8 @@ static bool symbol_menu(zc_session *s, size_t pos, bool full) {
     if (!group) return true;
     for (; *group; ++group)
         if (strcmp(*group,current) && !zc_offer(s,text(*group),at,len,true)) return false;
-    // macOS 注音沿用原本的候選順序與選字鍵，只在既有同組符號後面補選項。
-    if (s->opt.macos_punctuation && s->opt.kind==ZC_KIND_ZHUYIN) {
+    // 沿用原本的候選順序與選字鍵，只在既有同組符號後面補選項。
+    if (s->opt.extended_punctuation && s->opt.kind==ZC_KIND_ZHUYIN) {
         static const char *const comma[]={"　","《","〈","＜",NULL};
         static const char *const period[]={"……","　","‧","·","》","〉","＞",NULL};
         const char *const *extra=!strcmp(current,"，") ? comma : !strcmp(current,"。") ? period : NULL;

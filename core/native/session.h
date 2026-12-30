@@ -71,7 +71,7 @@ typedef struct {
     unsigned candidate_columns; // 0 或 1 直排，2..5 多排，大於 5（目前傳 10，快照回報每頁個數 8、9 或 10）橫排
     bool candidate_before_cursor;
     unsigned candidate_page_size; // 8、9 或預設 10
-    bool macos_punctuation; // macOS 注音在逗號與句號的同組候選後面補上書名號等符號
+    bool extended_punctuation; // 注音在逗號與句號的同組候選後面補上書名號等符號
     const zc_punctuator *punct; // 借用至 session 結束，NULL 表示停用補標點
     const zc_rerank_options *rerank; // 借用唯讀設定與字表，NULL 時只用統計解碼
     const zc_auto_policy *auto_policy; // 借用至 session 結束，NULL 使用預設近音門檻
