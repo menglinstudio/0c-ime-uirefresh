@@ -367,7 +367,7 @@ class SearchTests(PageTests):
         self.assertEqual(self.js("[document.activeElement.type, document.activeElement.name]"), ["range", "shift-tap-ms"])
         self.page.keyboard.press("ArrowRight")
         self.page.wait_for_function("document.activeElement.value === '400'")
-        self.assertEqual(self.page.locator(".search-hit .tap-value").inner_text(), "0.4 秒")
+        self.assertEqual(self.page.get_by_role("slider").get_attribute("aria-valuetext"), "0.4 秒")
         self.page.keyboard.press("Tab")
         self.assertEqual(self.js("document.activeElement.dataset.focus"), "shift-trial")
         self.page.keyboard.press("Space")
