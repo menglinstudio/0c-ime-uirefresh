@@ -91,8 +91,8 @@
 
     function view(root) {
       const s = settings();
-      root.append(h('h1', {}, '輸入習慣'), h('p', { class: 'lead' },
-        '選一種熟悉的操作習慣，看過差異再套用；想微調可以複製成自訂。', helpLink ? helpLink() : null));
+      root.append(h('h1', {}, '輸入習慣'));
+      const description = '選一種熟悉的操作習慣，看過差異再套用；想微調可以複製成自訂。';
       const profiles = s?.profiles;
       if (!profiles) {
         root.append(h('p', { class: 'muted' }, '目前版本尚未提供輸入習慣選擇。'));
@@ -110,18 +110,21 @@
       const options = [true, false].flatMap((builtin) => list
         .filter((p) => !!p.builtin === builtin)
         .map((p) => ({ value: p.id, label: p.name, group: builtin ? undefined : '我的自訂習慣' })));
-      root.append(h('div', { class: 'card style-card' }, styleChoice({
-        options, value: target?.id ?? null, disabled: busy,
-        onValueChange: (id) => {
-          if (id === selected) return;
-          selected = id;
-          editing = null;
-          error = '';
-          // 收合動畫還需要原本的按鈕，只換掉下方預覽與編輯表單。
-          details.replaceChildren();
-          previewChoice(details, s, list.find((p) => p.id === id));
-        },
-      })), details);
+      root.append(h('div', { class: 'card style-card' }, h('div', { class: 'row' },
+        h('div', { class: 'desc', id: 'style-choice-note' }, description, helpLink ? helpLink() : null),
+        styleChoice({
+          label: '輸入風格', noteId: 'style-choice-note',
+          options, value: target?.id ?? null, disabled: busy,
+          onValueChange: (id) => {
+            if (id === selected) return;
+            selected = id;
+            editing = null;
+            error = '';
+            // 收合動畫還需要原本的按鈕，只換掉下方預覽與編輯表單。
+            details.replaceChildren();
+            previewChoice(details, s, list.find((p) => p.id === id));
+          },
+        }))), details);
       previewChoice(details, s, target);
     }
 

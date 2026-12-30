@@ -1083,7 +1083,19 @@ void main() {
 // it apart. (Measured on 32-bit floats with perf/kit/shader.mjs --float: do so again after a change
 // here, a picture of 8 bits shows one pixel in a million.) The notes stand between its pieces and
 // not in them: what is in a string goes to every visitor.
-const FRAGMENT =
+export const GLASS_BACKDROP_GLSL =
+  // design units -> texture uv (textures are uploaded flipped: top row at v = 1)
+  `vec2 toUv(vec2 d) {
+  vec2 q = d * uUnit;
+  return clamp(vec2(q.x / uSize.x, 1.0 - q.y / uSize.y), vec2(0.0005), vec2(0.9995));
+}
+vec3 backdrop(vec2 st, float lod) {
+  vec4 c = textureLod(uBack, st, max(lod - uBackSkip, 0.0));
+  return c.rgb + (1.0 - c.a) * uSurface;
+}
+`
+
+const FRAGMENT_BEFORE_TAB =
   `#version 300 es
 precision highp float;
 uniform vec2 uSize, uCenter, uHalf, uLightDir, uRoom;
@@ -1212,16 +1224,7 @@ uniform vec2 uNearPair[4];
 out vec4 outColor;
 
 ` +
-  // design units -> texture uv (textures are uploaded flipped: top row at v = 1)
-  `vec2 toUv(vec2 d) {
-  vec2 q = d * uUnit;
-  return clamp(vec2(q.x / uSize.x, 1.0 - q.y / uSize.y), vec2(0.0005), vec2(0.9995));
-}
-vec3 backdrop(vec2 st, float lod) {
-  vec4 c = textureLod(uBack, st, max(lod - uBackSkip, 0.0));
-  return c.rgb + (1.0 - c.a) * uSurface;
-}
-` +
+  GLASS_BACKDROP_GLSL +
   // What surrounds the glass (GlassLens.reflection), at a point of the canvas in design units and
   // blurred over spread. Where the picture is empty, or there is none, it is the surface colour.
   `vec3 around(vec2 d, float spread) {
@@ -1230,7 +1233,10 @@ vec3 backdrop(vec2 st, float lod) {
   return c.rgb + (1.0 - c.a) * uSurface;
 }
 #ifdef FACE
-` +
+`
+
+// 0c：滑桿與開關直接共用 Tab 的霧面透鏡，同一份 GLSL 決定折射、邊緣光與陰影。
+export const FROSTED_TAB_GLSL =
   // The lifted lens of a tab bar (GlassTabBar): the optics of github.com/unzoid/liquid-glass (MIT,
   // notice in glass-tab-bar-motion.ts), its numbers as they stand, in CSS px. Two rays per point:
   // the bar and the page behind it pass round the lens, not magnified, pushed out past the rim
@@ -1297,13 +1303,21 @@ float faceLuma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 vec2 tabUv(vec2 p) {
   return toUv(uCenter + vec2(uBodyX, 0.0) + p * uCssPx * uFaceCast.w);
 }
-vec3 tabSeen(vec2 p, vec2 h) {
+vec4 tabSeen(vec2 p, vec2 h) {
   vec3 f = tabField(p, h);
-  if (f.z >= 0.0) return backdrop(tabUv(p), 0.0);
+  // 控制項的軌道紋理是預乘透明度，保留折射位置的 alpha，讓卡片直接透出。
+#ifdef TRANSPARENT_TRACK
+  if (f.z >= 0.0) return textureLod(uBack, tabUv(p), 0.0);
+#else
+  if (f.z >= 0.0) return vec4(backdrop(tabUv(p), 0.0), 1.0);
+#endif
   float within = -f.z;
   float size = 2.0 * min(h.x, h.y);
   float inner = min(60.0, 0.15 * size) * uTab.x * tabProfile(within, min(0.1 * size, 20.0) * uTab.x);
   float below = 9.0 * uTab.y * tabProfile(within + inner, 36.0);
+#ifdef TRANSPARENT_TRACK
+  return textureLod(uBack, tabUv(p + f.xy * (below * uTab.x - inner)), 0.0);
+#else
   vec3 ground = backdrop(tabUv(p + f.xy * (below * uTab.x - inner)), 0.0);
   float material = 0.2 * size * uTab.x * tabProfile(within, 0.16 * size);
   float content = 17.5 * uTab.x * tabProfile(within + material, 11.2);
@@ -1311,34 +1325,36 @@ vec3 tabSeen(vec2 p, vec2 h) {
 ` +
   // (On dark glass the ink takes some of the light behind it.)
   `  label.rgb = min(label.rgb + label.a * uTab.w * 0.62 * max(ground - 0.06, 0.0), vec3(label.a));
-  return label.rgb + ground * (1.0 - label.a);
+  return vec4(label.rgb + ground * (1.0 - label.a), 1.0);
+#endif
 }
 ` +
   // What the lens shows at a point. (Its light, rim and shadow are the kit's own, or tabFace's.)
-  `vec3 tabLens(vec2 p) {
+  `vec4 tabLens(vec2 p) {
   vec2 h = uHalf / (uCssPx * uFaceCast.w);
   float px = uDevicePx / (uCssPx * uFaceCast.w);
   vec3 f = tabField(p, h);
   vec2 n = f.xy;
   float depth = max(-f.z, 0.0);
-  vec3 seen = tabSeen(p, h);
+  vec4 groundSample = tabSeen(p, h);
+  vec3 seen = groundSample.rgb;
 ` +
   // The colours part along the rim: seven images, each in its share of the spectrum.
   `  if (depth < 14.0) {
     vec2 way = mat2(-0.258819, 0.965926, 0.965926, 0.258819) * n * (2.0 * min(h.x, h.y) * uTab.x / 57.0);
-    vec3 w1 = tabSeen(p + way, h);
-    vec3 c1 = tabSeen(p - way, h);
-    vec3 w2 = tabSeen(p + 2.0 * way, h);
-    vec3 c2 = tabSeen(p - 2.0 * way, h);
-    vec3 w3 = tabSeen(p + 3.0 * way, h);
-    vec3 c3 = tabSeen(p - 3.0 * way, h);
+    vec3 w1 = tabSeen(p + way, h).rgb;
+    vec3 c1 = tabSeen(p - way, h).rgb;
+    vec3 w2 = tabSeen(p + 2.0 * way, h).rgb;
+    vec3 c2 = tabSeen(p - 2.0 * way, h).rgb;
+    vec3 w3 = tabSeen(p + 3.0 * way, h).rgb;
+    vec3 c3 = tabSeen(p - 3.0 * way, h).rgb;
     vec3 parted = vec3(
       (w1.r + 2.0 * w2.r + 3.0 * w3.r) / 6.0,
       (3.0 * seen.g + 2.0 * (w1.g + c1.g) + w2.g + c2.g) / 9.0,
       (c1.b + 2.0 * c2.b + 3.0 * c3.b) / 6.0);
     seen = mix(seen, parted, (1.0 - depth / 14.0) * smoothstep(0.0, px, depth) * uTab.x);
   }
-  return seen;
+  return vec4(seen, groundSample.a);
 }
 ` +
   // The lens over a bar with a frosted face: its light goes with the bar's. Outside it, a soft ring
@@ -1358,7 +1374,8 @@ vec3 tabSeen(vec2 p, vec2 h) {
     dark += min((1.45 + 0.6 * abs(n.y)) * faceHairline(backdrop(toUv(uCenter + vec2(uBodyX, 0.0) + p * uCssPx), 0.0), n, d, px, uFaceLight.zw), 0.95) * uTab.x * (1.0 - dark);
   }
   if (cover <= 0.0) return vec4(0.0, 0.0, 0.0, dark);
-  vec3 seen = tabLens(p / uFaceCast.w);
+  vec4 materialSample = tabLens(p / uFaceCast.w);
+  vec3 seen = materialSample.rgb;
   float depth = max(-d, 0.0);
   float weight = uTab.x * (1.0 - smoothstep(0.16, 0.4, depth / min(h.x, h.y)));
   if (weight > 0.0) {
@@ -1366,9 +1383,14 @@ vec3 tabSeen(vec2 p, vec2 h) {
     lit *= 1.0 - min(faceLine(-d, px * 0.9, px) / max(cover, 1e-4), 1.0) * mix(0.16, 0.07 * (1.0 - abs(n.y)), uTab.w);
     seen = mix(seen, lit, weight);
   }
-  return vec4(seen * cover, cover + dark * (1.0 - cover));
+  // 控制項的透明處只保留邊光與陰影。Tab 的背景仍為不透明。
+  float opacity = max(materialSample.a, max(seen.r, max(seen.g, seen.b)));
+  return vec4(seen * cover, opacity * cover + dark * (1.0 - cover));
 }
-#endif
+`
+
+const FRAGMENT = FRAGMENT_BEFORE_TAB + FROSTED_TAB_GLSL +
+  `#endif
 ` +
   // Frosted glass: the backdrop under a gaussian blur of deviation sigma (design units),
   // gathered from 32 taps on a golden-angle spiral out to 2.5 deviations. Each tap reads a
@@ -2050,7 +2072,7 @@ void main() {
   // Under the kit's own light: everything below is what liquid glass gets.
   `    glass = faceBody;
   } else if (uTab.x > 0.0) {
-    glass = tabLens((local - vec2(uBodyX, 0.0)) / (uCssPx * uFaceCast.w));
+    glass = tabLens((local - vec2(uBodyX, 0.0)) / (uCssPx * uFaceCast.w)).rgb;
   } else
 #endif
   if (uTextured > 0.5 && uBezel.x > 0.0) {

@@ -8,7 +8,6 @@
   --heading: #171717; /* neutral-900 */
   --body-text: #404040; /* neutral-700 */
   --ok-bg: #dff2e7;
-  --segment-shadow: #102e3f28;
   --bg: #f4f6f7;
   --panel: #ffffff;
   --text: #1b2428;
@@ -71,7 +70,7 @@
   --accent-text: #171717;
   --accent-ink: #854d0e;
   --accent-soft: #fef9c3;
-  --segment-shadow: #00000028;
+  --hint-bg: var(--neutral-200, #e5e5e5);
   --ok: var(--muted);
   --ok-bg: var(--bg);
   --warn: #404040;
@@ -94,6 +93,7 @@
     --line: #383838;
     --accent-ink: var(--accent);
     --accent-soft: #3d3308;
+    --hint-bg: var(--accent-soft);
     --warn: #d4d4d4;
     --line-strong: #525252;
     --field: var(--bg);
@@ -151,6 +151,7 @@ b, strong, th, optgroup { font-weight: inherit; }
   color: var(--heading);
 }
 [data-slot="select-trigger"], [data-slot="select-content"] { font-size: var(--base-size); }
+[data-slot="select-trigger"], [data-slot="select-content"] [role="option"] { white-space: nowrap; }
 [data-slot="select-content"] [role="option"]:not([data-selected]) { color: var(--body-text); }
 .app { display: grid; grid-template-columns: 208px 1fr; height: 100%; }
 .side {
@@ -188,17 +189,19 @@ b, strong, th, optgroup { font-weight: inherit; }
 }
 /* 一併覆蓋 Liquid Glass 動態插入的焦點框。 */
 :focus { outline: none !important; }
-main { overflow-y: auto; padding: 28px 36px 48px; position: relative; }
+main { --main-padding: 32px; overflow-y: auto; padding: var(--main-padding); position: relative; }
 .page { max-width: 720px; }
 h1 { font-size: 24px; margin: 0 0 4px; }
 h2 { font-size: 16px; margin: 28px 0 12px; }
 .lead { color: var(--muted); margin: 0 0 20px; }
 .card {
   --card-inset: 16px;
+  --card-radius: 16px;
   --card-divider: var(--neutral-200, #f5f5f5);
-  background: var(--panel); border-radius: 16px;
-  padding: var(--card-inset); margin: 0 0 16px;
+  background: var(--panel); border-radius: var(--card-radius);
+  padding: var(--card-inset); margin: 0 0 24px;
 }
+.page .card:not(:has(~ .card:not([hidden]), ~ :not([hidden]) .card:not([hidden]))) { margin-bottom: 0; }
 @media (prefers-color-scheme: dark) {
   .card { --card-divider: var(--line); }
 }
@@ -237,7 +240,6 @@ h2 { font-size: 16px; margin: 28px 0 12px; }
 .notice p { margin: 0 0 8px; }
 .notice p:last-child { margin: 0; }
 .actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
-.actions + .card { margin-top: 20px; } /* 更新頁按鈕下方的「更新方式」下拉選單（#340） */
 /* 更新頁的「新版內容」（#410）：框的高度有上限、自己捲動，版本再多也不會把頁面其他部分推到很遠。 */
 .notes h2 { margin-top: 24px; }
 .notes-summary { margin: -4px 0 12px; font-size: 14px; }
@@ -252,7 +254,7 @@ h2 { font-size: 16px; margin: 28px 0 12px; }
 .notes-empty { margin: 8px 0 0; font-size: 14px; }
 .notes-foot { margin: 0 0 4px; font-size: 14px; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
 .notes-foot button.link { padding: 2px 4px; margin-left: -4px; white-space: nowrap; }
-select.update-mode { font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); min-width: 12em; }
+#page-update .actions { margin-bottom: 24px; }
 .download-progress { margin: 0 0 16px; }
 .download-progress progress { display: block; width: 100%; height: 16px; margin: 8px 0; accent-color: var(--accent); }
 button.primary, button.secondary {
@@ -285,7 +287,6 @@ pre.cmd { background: var(--accent-soft); padding: 12px 16px; border-radius: 8px
   .brand { padding: 4px 12px; }
   .products { margin: 0; }
   .navlist { flex: 1 1 100%; flex-direction: row; flex-wrap: wrap; }
-  main { padding: 20px 16px 40px; }
   .toast { left: 16px; right: 16px; }
 }
 
@@ -365,12 +366,13 @@ button.link:hover { background: var(--accent-soft); }
 }
 /* 停用原因在另一頁時的「到「鍵盤與符號」修改…」（#207）：跟說明文字對齊。 */
 .row .desc button.link.goto { padding: 2px 4px; margin-left: -4px; }
-/* 說明後面的「說明」連結與選中選項的提示（#362）。連結接在句子後面、不換行拆開；提示用左邊一條線跟說明分開。
+/* 說明後面的「說明」連結與選中選項的提示（#362）。連結接在句子後面、不換行拆開。
    輸入習慣、更新、我的詞彙三頁的頁首也有一個，接在頁首那一句後面。 */
 .row .desc button.link.help, .lead button.link.help { padding: 0 4px; margin-left: 2px; white-space: nowrap; }
 .row .hint {
-  grid-column: 1 / -1; padding: 4px 12px; font-size: 14px; color: var(--text);
-  border-left: 1px solid var(--accent); background: var(--accent-soft); border-radius: 0 8px 8px 0;
+  grid-column: 1 / -1; justify-self: stretch; padding: 8px 12px; font-size: 12px; color: var(--text);
+  background: var(--hint-bg, var(--accent-soft)); mix-blend-mode: multiply;
+  border-radius: max(8px, var(--card-radius) - var(--card-inset));
 }
 button.primary.small, button.secondary.small { font-size: 14px; padding: 4px 12px; }
 button.icon {
@@ -517,8 +519,7 @@ input.port { width: 8em; }
 .nav[aria-current="page"] .nav-count { background: var(--accent-text); }
 .nav.nav-dim { color: var(--neutral-500); }
 
-/* 結果頁。頁尾的按鍵提示貼在視窗底部（內容短的時候）：這一頁撐滿 main 的高度，main 下方的留白從 48px 縮成 20px。 */
-main.searching { padding-bottom: 20px; }
+/* 搜尋結果較少時，讓頁尾的按鍵提示貼齊內容區底部。 */
 .page.search-page { display: flex; flex-direction: column; min-height: 100%; }
 .page.search-page[hidden] { display: none; }
 .page.search-page .lead { margin-bottom: 16px; }
@@ -561,9 +562,8 @@ main.searching { padding-bottom: 20px; }
 .search-back {
   display: flex; width: fit-content; max-width: 100%; align-items: center; gap: 8px; margin: -8px 0 12px; padding: 4px 12px 4px 8px; border: 0; border-radius: 16px;
   background: var(--accent-soft); color: var(--accent-ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer;
-  /* 那一項在頁面下方、畫面捲下去時，連結留在上緣（離視窗頂 8px），隨時可以回結果頁。
-     sticky 的位置從 main 的內距（28px）裡面算起，所以是負的。 */
-  position: sticky; top: -20px; z-index: 2;
+  /* 捲動時，回搜尋結果的連結距視窗頂端 8px。 */
+  position: sticky; top: calc(8px - var(--main-padding)); z-index: 2;
 }
 .search-back[hidden] { display: none; }
 .row.search-hit {
@@ -580,6 +580,6 @@ main.searching { padding-bottom: 20px; }
 /* 視窗很窄時側邊欄橫放在上面：搜尋框接在品牌列右邊，導覽另起一行。 */
 @media (max-width: 720px) {
   .search { flex: 1 1 180px; margin: 0; }
-  .search-back { margin-top: 0; top: -12px; }
+  .search-back { margin-top: 0; }
   .page.search-page { min-height: 0; }
 }

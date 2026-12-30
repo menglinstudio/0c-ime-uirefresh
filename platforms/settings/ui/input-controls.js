@@ -2,9 +2,9 @@
 (function () {
   'use strict';
 
-  window.ZcInputControls = function ({ h, labels, candidates, resume, glass }) {
-    const segmented = new Set(['selection', 'candidate-cursor',
-      'candidate-layout', 'candidate-size', 'style-page-size', 'dayi-keys']);
+  window.ZcInputControls = function ({ h, labels, candidates, resume, glass, styleChoice }) {
+    const tabs = new Set(['toggle-key', 'start-mode', 'mode-memory',
+      'candidate-layout', 'candidate-size', 'style-page-size', 'selection', 'candidate-cursor', 'dayi-keys']);
     const dropdown = new Set(['keyboard-layout', 'selection-keys', 'shift-symbol-halfwidth', 'cjk-latin-space']);
     const label = (item, value) => item.value_labels?.[value] || labels[value] || value;
     let lastTap = null;
@@ -72,12 +72,6 @@
       const values = item.values;
       const name = toggle && toggle.value !== 'both' ? label(toggle, toggle.value) : 'Shift';
       const test = item.disabled ? null : trial(name, attrs.disabled);
-      const output = h('span', { class: 'tap-value' });
-      const reset = h('button', {
-        type: 'button', class: 'link', disabled: attrs.disabled, 'data-focus': 'tap-reset',
-        onclick: () => choose(item.default),
-      }, '恢復預設');
-      const readout = h('div', { class: 'tap-readout' }, reset, output);
       const { host, input, current } = glass.slider({
         key: item.key, value: shown, disabled: attrs.disabled, title: attrs.title,
         min: Number(values[0]), max: Number(values[values.length - 1]), step, display, commit, resume,
@@ -91,17 +85,12 @@
         onclick: () => choose(value),
       }, String(Number(value) / 1000)));
       function display(value) {
-        const text = label(item, value);
-        input.setAttribute('aria-valuetext', text);
-        output.textContent = text;
-        readout.hidden = value === item.default;
-        reset.hidden = !values.includes(item.default) || !!item.disabled;
+        input.setAttribute('aria-valuetext', label(item, value));
         ticks.forEach((tick, i) => tick.classList.toggle('current', value === values[i]));
         test?.show(Number(value));
       }
       display(current);
       return h('div', { class: 'tap-control' },
-        readout,
         h('div', { class: 'tap-scale' }, host, h('div', { class: 'tap-ticks' }, ...ticks)),
         test?.node);
     }
@@ -110,15 +99,13 @@
       const { key, values = [] } = item;
       const group = { 'aria-labelledby': 'label-' + key, disabled, title: copy };
       const attrs = { ...group, name: key, 'data-focus': key };
-      if (['toggle-key', 'start-mode', 'mode-memory', 'style-shift-letter', 'style-caps-letter'].includes(key)) {
+      if (tabs.has(key) || dropdown.has(key) || key.startsWith('style-')) {
         const options = values.map((value) => ({ value, label: label(item, value) }));
         const props = { key, label: item.label || key, value: shown, disabled, title: copy, options };
-        if (key === 'style-shift-letter' || key === 'style-caps-letter') {
-          return window.ZcStyleSelect.mount({ ...props, onValueChange: (value) => {
-            if (!disabled && value !== shown) commit(value);
-          } });
-        }
-        return glass.tabs({ ...props, commit });
+        if (tabs.has(key)) return glass.tabs({ ...props, commit });
+        return styleChoice({ ...props, onValueChange: (value) => {
+          if (!disabled && value !== shown) commit(value);
+        } });
       }
       // 只有等距且遞增的數值才用滑桿。新舊契約的其他選項照原樣列出。
       if (key === 'shift-tap-ms' && values.includes(shown)) {
@@ -127,13 +114,7 @@
           return timing(item, shown, attrs, commit, items.find((other) => other.key === 'toggle-key'), step);
         }
       }
-      if (dropdown.has(key) || (key.startsWith('style-') && !segmented.has(key))) {
-        return h('select', {
-          ...attrs, class: 'setting-select', onblur: resume,
-          onchange: (e) => commit(e.target.value),
-        }, ...values.map((value) => h('option', { value, selected: value === shown }, label(item, value))));
-      }
-      return h('fieldset', { ...group, class: segmented.has(key) ? 'choices segments' : 'choices' },
+      return h('fieldset', { ...group, class: 'choices' },
         ...values.map((value) => h('label', {},
           h('input', {
             type: 'radio', name: key, value, checked: shown === value, 'data-focus': key + ':' + value,
@@ -173,17 +154,6 @@
         h('div', { class: 'candidate-caption' }, '排列預覽', layout !== 'grid' ? button : null), list);
     }
 
-    function preview(item, items) {
-      if (item.key === 'candidate-layout') return candidatePreview(items);
-      const simplified = item.key === 'output-simplified';
-      if (!simplified && item.key !== 'cjk-latin-space') return null;
-      const value = window.ZcInputStylesLogic.controlState(item, false).value;
-      const before = simplified ? '軟體開發' : '用Go寫第2版';
-      const after = simplified ? (value === 'on' ? '软体开发' : before)
-        : value === 'all' ? '用 Go 寫第 2 版' : value === 'on' ? '用 Go 寫第2版' : before;
-      return h('div', { class: 'setting-preview text-example' },
-        '組字', h('span', {}, before), '→　送出', h('strong', {}, after));
-    }
-    return { choice, preview };
+    return { choice, candidatePreview };
   };
 })();

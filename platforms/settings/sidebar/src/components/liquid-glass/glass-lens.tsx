@@ -35,7 +35,7 @@ import { useEffect, useRef } from 'react'
 
 import { drawAround, drawDom, textBehind } from './dom-snapshot'
 import { GlassStyles } from './glass-layer'
-import { faceOf, useGlassSurface, type GlassSurface } from './glass-surface'
+import { faceOf, frostedTab, useGlassSurface, type GlassSurface } from './glass-surface'
 import { SPRINGS, clamp, getGlassEngine, lerp, rgbCss, settled, stepSpring, surfaceColorOf, type GlassView, type Rgb, type Spring } from './engine'
 
 /** One option is designed 80 units tall; the optics are scaled to the slider's 120-unit lens. */
@@ -467,7 +467,7 @@ export function GlassLens({ value, orientation, disabled = false, surface: ownSu
           face: frosted ? faceOf(glass, 2 * hx, 2 * hy, root.dataset.glassTone === 'dark') : undefined,
           refraction: {
             // (The bend is measured for a tab bar's lens, 78px tall.)
-            tab: frosted ? { lift: Math.max(pc, 1e-4), size: Math.max(0, p), zoom: 1 + 0.16 * Math.max(0, p), dark: root.dataset.glassTone === 'dark', px: (2 * hy) / 78 } : undefined,
+            tab: frosted ? frostedTab(p, 2 * hy, root.dataset.glassTone === 'dark') : undefined,
             // The clear lens bends the labels with the track, as it does over a plain one, and over glass it is clear from the start: no label rides on top of it.
             // The frosted lens bends them by themselves: it magnifies them, and not the track. It reads them about its own middle.
             paint: overGlass && !frosted ? (back) => paint(back, null) : (back, front) => paint(back, front),

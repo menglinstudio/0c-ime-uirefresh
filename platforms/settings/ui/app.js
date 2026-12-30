@@ -224,15 +224,22 @@
       const [status, settings] = await Promise.all([invoke('get_status'), invoke('get_settings')]);
       state.status = status;
       // 讓選項、搜尋結果與輸入習慣預覽共用同一份文案。
+      const layout = settings.items?.find((item) => item.key === 'keyboard-layout');
+      if (layout) {
+        layout.value_labels = { ...layout.value_labels, standard: '標準（大千式）' };
+        delete layout.value_hints?.standard;
+      }
       const memory = settings.items?.find((item) => item.key === 'mode-memory');
       if (memory) {
         const start = settings.items.find((item) => item.key === 'start-mode');
         const initial = start?.effective || start?.value;
         const mode = start?.value_labels?.[initial] || (initial === 'english' ? '英文' : '注音');
-        const native = memory.value_labels?.native;
+        if (isWindows()) {
+          memory.description = '選「切回' + mode + '」時，Windows 只在新開的程式從' + mode + '開始。切回已開啟的程式時，會沿用該程式上次的模式。';
+        }
         memory.value_labels = {
           ...memory.value_labels,
-          native: native && !native.startsWith('每次回到') ? native : '切回' + mode,
+          native: '切回' + mode,
           shared: '不自動切換',
         };
       }
@@ -249,8 +256,8 @@
     // 下拉選單展開、拖動時限或試按期間，背景更新不要換掉正在操作的節點。
     if (!find.open && page === 'styles' && !state.profileBusy) {
       refreshStyles();
-    } else if (!find.open && (document.querySelector('.input-page:not([hidden]) .holding, .input-page:not([hidden]) select:focus') ||
-      (page === 'mode' && window.ZcStyleSelect.deferUntilClosed(resumeInput)))) {
+    } else if (!find.open && (document.querySelector('.input-page:not([hidden]) .holding') ||
+      (INPUT_PAGES[page] && window.ZcStyleSelect.deferUntilClosed(resumeInput)))) {
       inputRefreshPending = true;
     } else render();
     loadNotes(false);
@@ -401,8 +408,11 @@
     if (document.hidden || pollingStatus || (page !== 'update' && !state.updating)) return;
     pollingStatus = true;
     try {
-      state.status = await invoke('get_status');
-      render();
+      const status = await invoke('get_status');
+      // 狀態沒變就沿用原本的玻璃按鈕與選單，避免輪詢時重新掛載。
+      const changed = JSON.stringify(status) !== JSON.stringify(state.status);
+      state.status = status;
+      if (changed) render();
       loadNotes(false);
     } catch (_) { /* refresh reports persistent read failures; retain the last known progress */ }
     finally { pollingStatus = false; }
@@ -533,7 +543,19 @@
   function resumeInput() {
     if (inputRefreshPending) setTimeout(() => { if (inputRefreshPending) render(); });
   }
+  // 收合時仍讓所有選項參與欄寬計算，切換選項時才不會改變卡片排版。
+  function styleChoice(props) {
+    const host = window.ZcStyleSelect.mount(props);
+    const trigger = host.querySelector('button');
+    if (props.triggerId) trigger.id = props.triggerId;
+    if (props.labelId) trigger.setAttribute('aria-labelledby', props.labelId);
+    if (props.noteId) trigger.setAttribute('aria-describedby', props.noteId);
+    return h('div', { class: 'glass-select-field', 'data-options': props.options.map((option) => option.label).join('\n') },
+      host);
+  }
+
   const inputControls = window.ZcInputControls({
+    styleChoice,
     glass: window.ZcShiftControls,
     h, labels: VALUE, candidates: () => product.candidates,
     resume: resumeInput,
@@ -609,7 +631,7 @@
     const hint = hintLine(item, view.toggle ? (view.checked ? (item.values || []).find((v) => v !== 'off') : 'off') : view.value);
     const help = window.ZcItemHelp.url(item);
     const input = control(item, locked);
-    if (hint) (input.querySelector('[role="switch"], [role="radiogroup"], input[type="range"]') || input).setAttribute('aria-describedby', hint.id);
+    if (hint) (input.querySelector('[role="switch"], [role="radiogroup"], button[aria-haspopup="listbox"], input[type="range"]') || input).setAttribute('aria-describedby', hint.id);
     const description = input.classList.contains('tap-control') ? '在時限內放開 Shift，就會立刻切換。' : item.description;
     const node = row(
       h('div', {}, h('div', { class: 'label', id: 'label-' + item.key }, name),
@@ -618,8 +640,7 @@
       input);
     if (input.classList.contains('tap-control')) node.classList.add('tap-row');
     if (hint) node.append(hint);
-    const preview = inputControls.preview(item, state.settings.items);
-    if (preview) node.append(preview);
+    if (item.key === 'candidate-layout') node.append(inputControls.candidatePreview(state.settings.items));
     // 「說明」連結不在 Tab 順序裡（每頁十幾項，逐項多一站太慢）；鍵盤在這一項上按 F1 開同一個網址。
     if (help) node.addEventListener('keydown', (event) => { if (event.key === 'F1') { event.preventDefault(); openHelp(help); } });
     return node;
@@ -786,8 +807,8 @@
     const head = document.createDocumentFragment();
     const tail = document.createDocumentFragment();
     let root = head;
-    root.append(h('h1', {}, '更新'));
-    if (problem(root)) { clear(section).append(head); return; }
+    root.append(h('div', { class: 'input-header' }, h('h1', {}, '更新')));
+    if (problem(root, overviewButton)) { clear(section).append(head); return; }
     const status = state.status;
     if (packageManaged()) {
       root.append(h('p', { class: 'lead' }, '目前版本 ' + (status.installed || '未知'), pageHelpLink('update', '更新')),
@@ -822,25 +843,27 @@
     }
     const canDownload = view.target && ['found', 'downloaded'].includes(view.stage) && (!op || (['downloading', 'retrying'].includes(op.phase) && !op.interactive));
     const canInstall = view.target && view.stage === 'prepared' && !op;
+    const checkStyle = canDownload || canInstall ? 'neutral' : 'primary';
     root.append(h('div', { class: 'actions' },
-      h('button', { type: 'button', class: 'secondary', disabled: state.checking || !!state.updating || !!op, 'data-focus': 'check', onclick: checkNow }, state.checking ? '檢查中…' : '檢查更新'),
-      canDownload ? h('button', { type: 'button', class: 'primary', disabled: !!state.updating, 'data-focus': 'download', onclick: () => updateNow('download') }, state.updating === 'download' ? '下載中…' : op ? '立即加速下載' : '立即下載') : null,
-      canInstall ? h('button', { type: 'button', class: 'primary', disabled: !!state.updating, 'data-focus': 'install', onclick: () => updateNow('install') }, state.updating === 'install' ? '安裝中…' : '立即安裝') : null));
+      overviewButton({ type: 'button', class: checkStyle, disabled: state.checking || !!state.updating || !!op, 'data-focus': 'check', onclick: checkNow }, state.checking ? '檢查中…' : '檢查更新'),
+      canDownload ? overviewButton({ type: 'button', class: 'primary', disabled: !!state.updating, 'data-focus': 'download', onclick: () => updateNow('download') }, state.updating === 'download' ? '下載中…' : op ? '立即加速下載' : '立即下載') : null,
+      canInstall ? overviewButton({ type: 'button', class: 'primary', disabled: !!state.updating, 'data-focus': 'install', onclick: () => updateNow('install') }, state.updating === 'install' ? '安裝中…' : '立即安裝') : null));
     const mode = updateMode();
     const selectable = updateModeSelect();
     if (selectable) {
       // 三種更新方式（#340）：選到的那項底下一句說明。不認得的值（較新版本寫的）照實列出、不能選回。
-      const options = mode.options.map((o) => h('option', { value: o.value, selected: o.value === status.mode }, o.label));
-      if (!mode.known) options.push(h('option', { value: status.mode, selected: true, disabled: true }, mode.label));
+      const options = [...mode.options];
+      if (!mode.known) options.push({ value: status.mode, label: mode.label, disabled: true });
+      const menu = styleChoice({
+        key: 'update-mode', triggerId: 'update-mode', label: '更新方式', labelId: 'label-update-mode', noteId: 'update-mode-note',
+        options, value: status.mode, controlled: true,
+        disabled: state.modeBusy || !!state.updating || state.checking,
+        onValueChange: setUpdateMode,
+      });
       root.append(h('div', { class: 'card' }, row(
         h('div', {}, h('label', { class: 'label', id: 'label-update-mode', for: 'update-mode' }, '更新方式'),
           h('div', { class: 'desc', id: 'update-mode-note' }, mode.note || '目前的更新方式是「' + mode.label + '」。')),
-        h('select', {
-          id: 'update-mode', class: 'update-mode', 'aria-labelledby': 'label-update-mode', 'aria-describedby': 'update-mode-note',
-          'data-focus': 'update-mode', disabled: state.modeBusy || !!state.updating || state.checking,
-          onchange: (event) => setUpdateMode(event.target.value),
-          onblur: () => { if (renderLater) setTimeout(render); },
-        }, ...options))));
+        menu)));
     }
     // 「新版內容」排在按鈕與更新方式之後：內容晚一步才讀到，出現時不會把正要按的按鈕和選單往下推。
     root = tail;
@@ -871,19 +894,19 @@
   const email = () => h('strong', { class: 'email' }, SUPPORT_EMAIL);
 
   function troubleshoot(root) {
-    root.append(h('h1', {}, '問題排解'),
+    root.append(h('div', { class: 'input-header' }, h('h1', {}, '問題排解')),
       h('p', { class: 'lead' }, '遇到問題，寫信到 ', email(), '，描述發生了什麼（在哪個程式、打了什麼、結果怎樣），並附上這裡匯出的檔案。'));
-    root.append(h('div', { class: 'card' }, h('div', { class: 'row' },
+    const exportRow = row(
       labelBlock('匯出狀態摘要', '內容是版本、平台、設定與更新狀態；不含你打的字' + (product.personal ? '、個人詞庫' : '') + '和使用者名稱。'),
-      h('button', { type: 'button', class: 'primary', disabled: state.exporting, 'data-focus': 'export', onclick: exportSummary }, state.exporting ? '匯出中…' : '匯出')),
-      // 網頁信箱的人點 mailto 會開出沒設定過的郵件程式，所以給複製，貼到自己的信箱用。
-      row(h('div', {}, h('div', { class: 'label' }, '回報信箱'), h('div', { class: 'desc' }, email())),
-        h('button', { type: 'button', class: 'secondary', 'data-focus': 'copy-email', onclick: () => copyText(SUPPORT_EMAIL) }, '複製信箱'))));
+      overviewButton({ type: 'button', class: 'primary', disabled: state.exporting, 'data-focus': 'export', onclick: exportSummary },
+        state.exporting ? '匯出中…' : '匯出'));
     if (state.summary) {
-      root.append(h('div', { class: 'notice info' },
-        h('p', {}, '已匯出到：'), h('p', {}, h('code', {}, state.summary)),
-        h('p', {}, '寫信到 ', email(), '，附上這個檔案，並描述發生了什麼。')));
+      exportRow.append(h('div', { class: 'hint', role: 'status' },
+        '已匯出到 ', h('code', {}, state.summary), '。請將檔案附在回報信中。'));
     }
+    root.append(h('div', { class: 'card' }, exportRow,
+      row(labelBlock('回報信箱', email()),
+        overviewButton({ type: 'button', class: 'neutral', 'data-focus': 'copy-email', onclick: () => copyText(SUPPORT_EMAIL) }, '複製信箱'))));
     // 同一個帳號有官網安裝與系統套件時（#181），外殼用官網安裝（使用者自己裝的通常比較新）；兩份都列出來。
     const installs = Array.isArray(state.status?.installs) ? state.status.installs : [];
     const active = installs.find((item) => item.active);
@@ -895,9 +918,10 @@
     }
     // 系統套件的 0c-update 不在 PATH 上，命令列範例寫完整路徑。
     const cli = active?.kind === 'system' && active.updater ? active.updater : window.ZcCommand(product.updater, state.info?.updater, state.info?.platform);
-    root.append(h('h2', {}, '命令列'),
-      h('p', { class: 'muted' }, '設定程式打不開、或你偏好終端機時，同樣的設定可以這樣查看與修改：'),
-      h('pre', { class: 'cmd' }, cli + ' settings\n' + cli + ' ' + product.command));
+    root.append(h('h2', {}, '命令列'), h('div', { class: 'card' },
+      h('div', { class: 'row' },
+        h('div', { class: 'desc' }, '設定程式打不開時，也可以在終端機查看與修改設定。'),
+        h('pre', { class: 'hint' }, cli + ' settings\n' + cli + ' ' + product.command))));
   }
 
   function about(root) {
@@ -926,10 +950,11 @@
 
   // 輸出設定：送出的文字怎麼轉換（#118 簡體字），跟打字、選字分開，左側獨立一頁。
   function output(root) {
-    root.append(h('h1', {}, '輸出設定'), h('p', { class: 'lead' }, OUTPUT_LEAD));
-    if (problem(root)) return;
+    root.append(h('div', { class: 'input-header' }, h('h1', {}, '輸出設定')),
+      h('p', { class: 'lead' }, OUTPUT_LEAD + SAVE_NOTE));
+    if (problem(root, overviewButton)) return;
     const settings = state.settings;
-    root.append(...fileNotices(settings));
+    root.append(...fileNotices(settings, overviewButton));
     // 「用快捷鍵切換簡體字」（#192）排在「輸出簡體字」下面；說明由 0c-update 依平台寫出快捷鍵。
     const items = itemsOnPage('output', settings.items || []);
     if (items.length) root.append(h('div', { class: 'card' }, ...items.map((item) => itemRow(item, settings.file.read_only))));
@@ -1337,11 +1362,8 @@
     mode: (root) => settingsPage('mode', root), candidates: (root) => settingsPage('candidates', root), keyboard: (root) => settingsPage('keyboard', root),
   };
 
-  // 更新頁每秒重畫（pollUpdate）；「更新方式」下拉選單（#340）有焦點時重畫會換掉正在打開的選單，所以先不畫，
-  // 離開選單（blur）時補畫。改方式時（modeBusy）照常畫。
   let renderLater = false;
   let renderedStyles = null;
-  const holdingUpdateMode = () => page === 'update' && !state.modeBusy && document.activeElement?.dataset?.focus === 'update-mode';
   // 滑鼠或空白鍵按著時重畫會換掉那個按鈕，放開就不算點到；一樣先不畫，放開後補畫。
   let pressed = false;
   function trackPress() {
@@ -1352,10 +1374,24 @@
     for (const name of ['pointerup', 'pointercancel', 'keyup', 'blur']) window.addEventListener(name, release);
     window.addEventListener('click', () => { pressed = false; }, true); // 點到之後的處理要馬上畫
   }
+
+  // 輸入設定頁只在資料變動時重畫，切回來時沿用 Liquid Glass 畫布與事件。
+  const inputSnapshots = new WeakMap();
+  function renderInputPage(section, name) {
+    const snapshot = name === 'troubleshoot'
+      ? JSON.stringify([product, state.exporting, state.summary, state.status?.installs, state.info?.updater, state.info?.platform])
+      : JSON.stringify([product, state.settings, state.error, state.repairAsk, state.profileBusy, ...state.busy]);
+    if (inputSnapshots.get(section) === snapshot) return;
+    RENDER[name](clear(section));
+    inputSnapshots.set(section, snapshot);
+  }
+
   function render() {
     // 名稱輸入仍在組字時保留原欄位；背景 refresh 的結果等 compositionend 再畫。
     if (!find.open && ((page === 'styles' && styles?.composing()) || (page === 'overview' && inputMethods?.composing()))) return;
-    if (pressed || holdingUpdateMode()) { renderLater = true; return; }
+    // 展開選單時保留觸發按鈕，等收合後再顯示背景輪詢取得的更新狀態。
+    if (page === 'update' && !find.open && window.ZcStyleSelect.deferUntilClosed(render)) return;
+    if (pressed) { renderLater = true; return; }
     renderLater = false;
     inputRefreshPending = false;
     const main = document.querySelector('main');
@@ -1376,10 +1412,16 @@
       const section = document.getElementById('page-' + name);
       section.hidden = !!found || name !== page;
       if (!found && name === page) {
-        RENDER[name](name === 'vocab' || name === 'update' ? section : clear(section));
+        if (INPUT_PAGES[name] || name === 'output' || name === 'troubleshoot') renderInputPage(section, name);
+        else RENDER[name](name === 'vocab' || name === 'update' ? section : clear(section));
         // 從搜尋結果跳到一整頁時，焦點放在頁首標題上（go()）；背景重畫後還原焦點要找得到它。
         const heading = find.heading === name ? section.querySelector('h1') : null;
         if (heading) { heading.tabIndex = -1; heading.dataset.focus = 'heading'; }
+        else if (section.classList.contains('input-page')) {
+          const previous = section.querySelector('h1[data-focus=heading]');
+          previous?.removeAttribute('tabindex');
+          previous?.removeAttribute('data-focus');
+        }
       }
     }
     renderedStyles = !found && page === 'styles' ? styleSnapshot() : null;
@@ -1483,7 +1525,7 @@
       helpLink: () => pageHelpLink('vocab', '我的詞彙'),
     });
     styles = window.ZcInputStyles({
-      styleChoice: window.ZcStyleSelect.mount,
+      styleChoice,
       h, render, settings: () => state.settings, showKeyboard: () => show('keyboard'), helpLink: () => pageHelpLink('styles', '輸入習慣'),
       valueLabel: (item, value) => window.ZcInputStylesLogic.valueLabel(item, value, VALUE),
       mutate: async (action, id, name) => {

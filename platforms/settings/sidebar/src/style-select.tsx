@@ -6,6 +6,7 @@ type Choice = {
   key?: string
   label?: string
   title?: string
+  controlled?: boolean
   options: GlassSelectOption[]
   value: string | null
   disabled: boolean
@@ -17,7 +18,7 @@ let closing: MutationObserver | null = null
 
 // UI SDK 在收合動畫結束、清單卸載後才移除 aria-controls。
 function deferUntilClosed(resume: () => void) {
-  const trigger = document.querySelector('.style-card button[aria-controls], .shortcut-select button[aria-controls]')
+  const trigger = document.querySelector('.glass-select-field button[aria-controls]')
   if (!trigger) return false
   if (!closing) {
     closing = new MutationObserver(() => {
@@ -32,14 +33,12 @@ function deferUntilClosed(resume: () => void) {
 }
 
 // 設定頁會定期重畫，沿用同一個選單以保留展開狀態與鍵盤焦點。
-function mount({ key = 'style-choice', label = '輸入風格', title, options, value, disabled, onValueChange }: Choice) {
+function mount({ key = 'style-choice', label = '輸入風格', title, options, value, controlled, disabled, onValueChange }: Choice) {
   if (!menus.has(key)) {
     const host = document.createElement('div')
     menus.set(key, { host, root: createRoot(host) })
   }
   const { host, root } = menus.get(key)!
-  const shortcut = key !== 'style-choice'
-  host.className = shortcut ? 'shortcut-select' : ''
   host.title = title || ''
   closing?.disconnect()
   closing = null
@@ -49,9 +48,9 @@ function mount({ key = 'style-choice', label = '輸入風格', title, options, v
       label={label}
       surface="frosted"
       tempo="quick"
-      className={shortcut ? 'w-full! [&>:first-child]:sr-only' : 'w-full!'}
+      className="w-full! [&>:first-child]:sr-only"
       options={options}
-      defaultValue={value}
+      {...(controlled ? { value } : { defaultValue: value })}
       disabled={disabled}
       onValueChange={(next) => {
         if (next !== null) onValueChange(next)

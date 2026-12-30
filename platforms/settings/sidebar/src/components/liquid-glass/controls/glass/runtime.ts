@@ -8,7 +8,8 @@
 // Plain WebGL2, no dependencies. It was written on three.js (WebGPURenderer on its WebGL
 // backend, the shader as a TSL node graph), and this draws the same pixels: FRAGMENT is the GLSL
 // three made of that graph, statement for statement, with its variables given names.
-import { HANDED_ON, LIGHT, stepSpring, type Spring } from '../../engine'
+import { FROSTED_TAB_GLSL, GLASS_BACKDROP_GLSL, HANDED_ON, LIGHT, stepSpring, type Spring } from '../../engine'
+import { FROSTED, frostedTab } from '../../glass-surface'
 import type { LensState } from './physics'
 import { glassTokens, hexToRgb, type GlassThemeName, type GlassTokens } from './tokens'
 
@@ -109,6 +110,10 @@ function createUniforms() {
     blurC: 0.35,
     blurE: 2.2,
     frost: 0,
+    tab: [0, 0, 1, 0] as Vec4,
+    faceLight: [0, 0, 0, 0] as Vec4,
+    cssPx: 1,
+    tabPx: 1,
     rim: 0.55,
     caustic: 0.08,
     inner: 0.1,
@@ -198,6 +203,10 @@ layout( std140 ) uniform Lens {
   float uShSoft;
   float uShOff;
   float uShOp;
+  vec4 uTab;
+  vec4 uFaceLight;
+  float uCssPx;
+  float uTabPx;
 };
 uniform sampler2D uBack;
 uniform sampler2D uFront;
@@ -266,6 +275,16 @@ vec2 qFar;
 float keep;
 vec4 col;
 
+// 0c：控制項沒有分段位移或標籤，玻璃折射直接取樣軌道。
+const float uBodyX = 0.0;
+// 拖曳時與 Tab 相同，直接讀取原始解析度的軌道，不額外模糊。
+const float uBackSkip = 0.0;
+const float uFaceAim = 0.0;
+#define uFaceCast vec4(0.0, 0.0, 0.0, uTabPx)
+${GLASS_BACKDROP_GLSL}
+#define TRANSPARENT_TRACK
+${FROSTED_TAB_GLSL}
+
 void main() {
   px = ( vec2( vUv.x, ( 1.0 - vUv.y ) ) * uSize );
   p = ( px / vec2( uUnit ) );
@@ -273,6 +292,19 @@ void main() {
   stBack = st;
   baseTexel = texture( uBack, stBack );
   base = baseTexel;
+
+  // 0c：滑桿與開關在原畫布直接用 Tab 的霧面透鏡。uFrost 只負責靜止白色滑塊的淡出。
+  if (uTab.x > 0.0) {
+    vec2 offset = (p - uCenter) / uStretch;
+    vec4 thumb = tabFace(offset / uCssPx);
+    float inset = 1.0 - faceCover(tabField(offset, uHalf).z, uDevicePx);
+    vec3 idle = mix(uFrostCenter, uFrostEdge, pow(inset, 1.6));
+    // 只在靜止時回到白色滑塊，拖曳時透出軌道與卡片的真實透明度。
+    float cover = 1.0 - inset;
+    thumb = mix(thumb, vec4(idle, 1.0) * cover, uFrost);
+    outColor = thumb + base * (1.0 - max(cover, thumb.a));
+    return;
+  }
 
 ` +
   // The lens: this pixel from its centre, and how far outside its edge (negative inside)
@@ -389,7 +421,7 @@ void main() {
 `
 
 /** The members of the shader's Lens block, as createUniforms() names them. (uFgHide stays 0: there is no foreground to hide.) */
-const UNIFORMS = ['uSize', 'uUnit', 'uCenter', 'uStretch', 'uHalf', 'uRadius', 'uBevel', 'uRefract', 'uShift', 'uMag', 'uDisp', 'uBlurC', 'uBlurE', 'uBlurShift', 'uSurface', 'uTopRefl', 'uFrostCenter', 'uFrostEdge', 'uFrost', 'uInner', 'uLightDir', 'uLightMix', 'uDevicePx', 'uRim', 'uCaustic', 'uLight', 'uLensOn', 'uFgHide', 'uShSoft', 'uShOff', 'uShOp'] as const
+const UNIFORMS = ['uSize', 'uUnit', 'uCenter', 'uStretch', 'uHalf', 'uRadius', 'uBevel', 'uRefract', 'uShift', 'uMag', 'uDisp', 'uBlurC', 'uBlurE', 'uBlurShift', 'uSurface', 'uTopRefl', 'uFrostCenter', 'uFrostEdge', 'uFrost', 'uInner', 'uLightDir', 'uLightMix', 'uDevicePx', 'uRim', 'uCaustic', 'uLight', 'uLensOn', 'uFgHide', 'uShSoft', 'uShOff', 'uShOp', 'uTab', 'uFaceLight', 'uCssPx', 'uTabPx'] as const
 
 /** A colour that is the same every time it is painted. (Others may not be: Highlight is the system's, and can change while the page is open.) */
 const LASTING = /^(#[\da-f]+|rgba?\([\d\s.,/%]+\))$/i
@@ -864,6 +896,10 @@ async function createRuntime(first?: GlassViewSpec) {
     block.set(u.lightDir, at.uLightDir)
     block[at.uLightMix] = u.lightMix
     block.set(u.light, at.uLight)
+    block.set(u.tab, at.uTab)
+    block.set(u.faceLight, at.uFaceLight)
+    block[at.uCssPx] = u.cssPx
+    block[at.uTabPx] = u.tabPx
     // Drawn from the same, its canvas has this picture already: a control that comes into view, or
     // is rendered again with everything around it, mostly has nothing new to show. (Where it stands
     // counts too: the lens's edge is smoothed over blocks of 2 x 2 px of the shared canvas.)
@@ -1000,6 +1036,19 @@ async function createRuntime(first?: GlassViewSpec) {
     u.blurC = lens.blurCenter
     u.blurE = lens.blurEdge
     u.frost = lens.frost
+    // 共用 GlassLens 的霧面材質與邊光。尺寸從控制項設計單位換回 CSS px。
+    const tab = frostedTab(lens.press, 2 * lens.hy * spec.unit, theme === 'dark')
+    const tone = FROSTED[theme]
+    u.cssPx = 1 / spec.unit
+    u.tabPx = tab.px
+    u.tab[0] = lens.press > 0 ? tab.lift : 0
+    u.tab[1] = tab.size
+    u.tab[2] = tab.zoom
+    u.tab[3] = tab.dark ? 1 : 0
+    u.faceLight[0] = tone.shine
+    u.faceLight[1] = tone.sheen
+    u.faceLight[2] = tone.hairline
+    u.faceLight[3] = tone.hairlineCap
     u.rim = lens.rim
     u.caustic = lens.caustic
     u.inner = lens.inner

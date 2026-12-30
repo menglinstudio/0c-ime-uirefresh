@@ -54,6 +54,7 @@ export type LensState = {
   disp: number
   blurCenter: number
   blurEdge: number
+  press: number
   frost: number
   rim: number
   caustic: number
@@ -124,6 +125,7 @@ export function pressedLens(
   const pc = saturate(press)
   const hx = lerp(rest.w / 2, lens.w / 2, p)
   const hy = lerp(rest.h / 2, lens.h / 2, p)
+  // 0c：frost 只控制靜止白色滑塊的淡出。按住時由 runtime 的 tabFace 直接繪製霧面玻璃。
   const frost = frostAtRest * (1 - pc)
   const clear = 1 - frost
   return {
@@ -136,6 +138,7 @@ export function pressedLens(
     disp: o.dispersion * clear,
     blurCenter: lerp(o.blurCenter, o.frostBlur, frost),
     blurEdge: lerp(o.blurEdge, o.frostBlur, frost),
+    press: p,
     frost,
     rim: o.rimIntensity * lerp(0.04, 1, clear),
     caustic: o.causticStrength * clear,

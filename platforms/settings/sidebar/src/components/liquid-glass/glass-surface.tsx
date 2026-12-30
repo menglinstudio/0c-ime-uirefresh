@@ -64,6 +64,12 @@ export type GlassLook = {
   adaptive?: boolean
 }
 
+// 0c：Tab、滑桿與開關共用同一組霧面透鏡參數，按實際高度縮放折射範圍。
+export function frostedTab(press: number, height: number, dark: boolean) {
+  const size = Math.max(0, press)
+  return { lift: Math.max(clamp(press), 1e-4), size, zoom: 1 + 0.16 * size, dark, px: height / 78 }
+}
+
 /** What a component that takes a `surface` is made of when nobody says. A bare GlassLayer is `liquid` then. */
 export const DEFAULT_SURFACE: GlassSurface = 'hybrid'
 

@@ -85,7 +85,7 @@ export function Switch({
         s.press = { x: s.pressed ? 1 : 0, v: 0 }
         return false
       }
-      // The knob swells into the clear lens while it crosses the track, then settles.
+      // 0c：拖曳與開關滑動期間，直接使用與 Tab 相同的霧面透鏡。
       const travelling = s.dragPos === null && Math.abs(s.pos.x - target) > 0.08
       const a = s.dragPos !== null ? stepSpring(s.pos, target, 40, 1, dt) : stepSpring(s.pos, target, 15, 1 - knobBounce, dt)
       const b = stepSpring(s.press, s.pressed || travelling ? 1 : 0, PRESS.omega, PRESS.zeta, dt)
