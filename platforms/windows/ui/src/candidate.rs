@@ -3,22 +3,29 @@
 //! 在一般桌面層，會被這些介面蓋住，宿主行程擁有的視窗才和它們同層。
 //! 畫面狀態跟著視窗（GWLP_USERDATA），同一行程可以有多個候選窗（每個 TSF 執行緒一個）。
 use crate::color_text;
+use crate::frame;
+
 use crate::palette::{self, Palette};
 use crate::placement;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, Weak};
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Graphics::Gdi::{AddFontMemResourceEx, RemoveFontMemResourceEx};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
-    GetMonitorInfoW, GetTextExtentPoint32W, GetTextMetricsW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
-    RoundRect, SelectObject, SetBkMode, SetTextColor, TextOutW, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW,
+    EndPaint, FillRect, GetDC, GetGlyphOutlineW, FIXED, GGO_METRICS, GLYPHMETRICS, MAT2,
+    GetMonitorInfoW, GetTextExtentPoint32W, GetTextFaceW, GetTextMetricsW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
+    SelectObject, SetBkMode, SetTextColor, TextOutW, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
     DEFAULT_CHARSET, DEFAULT_PITCH, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FW_NORMAL,
+    DT_SINGLELINE, DT_END_ELLIPSIS, DT_VCENTER, DT_RIGHT,
+    DT_WORDBREAK, FW_MEDIUM,
     HBRUSH, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, PS_SOLID, TEXTMETRICW, TRANSPARENT,
+    PAINTSTRUCT, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{
@@ -31,13 +38,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GWLP_USERDATA, GWL_EXSTYLE, GW_OWNER, HWND_TOPMOST, IDC_ARROW,
     MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_DPICHANGED, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PAINT, WM_PRINTCLIENT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
-    WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WNDPROC, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_LAYERED, WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WNDPROC, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP,
 };
 use windows_core::{w, PCWSTR};
 use zuin_win_common::{
+    heading_height,
     candidate_cells, candidate_key, font_size, has_content, header_height, header_lines, hit_candidate, large_heading,
-    notice_expires, notice_row, product, UiCandidate, UiMessage, NOTICE_MS, STANDARD_FONT_SIZE, WM_SELECT_CANDIDATE,
+    notice_expires, notice_row, product, CandidateCell, UiCandidate, UiMessage, NOTICE_MS, STANDARD_FONT_SIZE, WM_SELECT_CANDIDATE,
 };
 
 const WM_ZUIN_REFLOW: u32 = WM_APP + 2;
@@ -55,6 +63,7 @@ struct View {
     size: u32,
     /// 上一次縮到哪一級，下一次 present 從那裡開始量（見 FitMemo）。隱藏候選窗時保留。
     memo: Option<FitMemo>,
+
 }
 
 type State = RefCell<View>;
@@ -87,7 +96,7 @@ pub fn register_class(instance: HINSTANCE, class: PCWSTR, wndproc: WNDPROC) {
 pub fn create(instance: HINSTANCE, class: PCWSTR, owner: Option<HWND>) -> windows_core::Result<HWND> {
     unsafe {
         let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED,
             class,
             product::WINDOW_TITLE,
             WS_POPUP,
@@ -125,19 +134,41 @@ fn shown(hwnd: HWND) -> Option<(UiMessage, u32)> {
 }
 
 struct Theme {
+    // 主題釋放字型後才能移除行程私有的字型資源。
+    _fonts: Arc<PrivateFonts>,
     font: HFONT,
+    cjk: HFONT,
+    small_cjk: HFONT,
     emoji: HFONT,
     color_emoji: Option<color_text::ColorText>,
     small: HFONT,
+    number: HFONT,
+    number_cjk: HFONT,
+    number_centers: [i32; 2],
     bg: HBRUSH,
-    border: HBRUSH,
     highlight: HBRUSH,
-    pad: i32,
+    window_pad: i32,
+    selection_margin: i32,
+    selection_pad_x: i32,
+    selection_pad_y: i32,
+    selection_corners: frame::SelectionCorners,
+    frame_radius: i32,
+    line_height: i32,
+    column_gap: i32,
+    suggestion_gap: i32,
+    keycap_pad_x: i32,
+    note_gap: i32,
+    note_min_label: i32,
+    key_pad_x: i32,
+    candidate_pad_x: i32,
+    grid_limit: i32,
+    footer_gap: i32,
+    ink_centers: [i32; 4],
+    tab_center: i32,
+    keycap_border: frame::KeycapBorder,
+    min_width: i32,
     row: i32,
     small_row: i32,
-    /// 列高減掉字高的空隙（垂直置中用）：標準字級是 6 與 4 像素（跟以前一樣不隨 DPI），跟著候選字大小放大（#396）。
-    glyph_gap: i32,
-    small_glyph_gap: i32,
     colors: Palette,
 }
 
@@ -198,90 +229,247 @@ fn scaled(px: i32, dpi: u32, size: u32) -> i32 {
     ((px as i64 * dpi as i64 * size as i64 + den / 2) / den) as i32
 }
 
+/// GDI 找不到指定字型時會自行代換。比對實際名稱，才能依序選用下一個字型。
+unsafe fn find_face(px: i32, families: &[PCWSTR]) -> Option<HFONT> {
+    let dc = GetDC(None);
+    for &family in families {
+        let font = CreateFontW(
+            -px, 0, 0, 0, FW_MEDIUM.0 as i32, 0, 0, 0, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH.0 as u32, family,
+        );
+        if font.is_invalid() {
+            continue;
+        }
+        let old = SelectObject(dc, HGDIOBJ(font.0));
+        let mut name = [0u16; 32];
+        let len = GetTextFaceW(dc, Some(&mut name)).max(0) as usize;
+        SelectObject(dc, old);
+        if name[..len].strip_suffix(&[0]).unwrap_or(&name[..len]) == family.as_wide() {
+            ReleaseDC(None, dc);
+            return Some(font);
+        }
+        let _ = DeleteObject(HGDIOBJ(font.0));
+    }
+    ReleaseDC(None, dc);
+    None
+}
+
+unsafe fn ui_font(px: i32, families: &[PCWSTR]) -> HFONT {
+    if let Some(font) = find_face(px, families) {
+        return font;
+    }
+    CreateFontW(
+        -px, 0, 0, 0, FW_MEDIUM.0 as i32, 0, 0, 0, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH.0 as u32, w!("Microsoft JhengHei UI"),
+    )
+}
+
+/// 記錄代表字形的可見中心（單位為半像素），避免不同字型的上下留白造成錯位。
+/// 同一字型沿用相同基準，句點、箭頭和英文字母才不會各自浮動。
+unsafe fn ink_center(dc: HDC, font: HFONT, sample: &str) -> i32 {
+    let old = SelectObject(dc, HGDIOBJ(font.0));
+    let mut metrics = TEXTMETRICW::default();
+    let _ = GetTextMetricsW(dc, &mut metrics);
+    let one = FIXED { value: 1, fract: 0 };
+    let matrix = MAT2 { eM11: one, eM22: one, ..Default::default() };
+    let mut top = i32::MAX;
+    let mut bottom = i32::MIN;
+    for ch in sample.chars() {
+        let mut glyph = GLYPHMETRICS::default();
+        let result = GetGlyphOutlineW(dc, ch as u32, GGO_METRICS, &mut glyph, 0, None, &matrix);
+        if result != u32::MAX && glyph.gmBlackBoxY > 0 {
+            let y = metrics.tmAscent - glyph.gmptGlyphOrigin.y;
+            top = top.min(y);
+            bottom = bottom.max(y + glyph.gmBlackBoxY as i32);
+        }
+    }
+    SelectObject(dc, old);
+    if top <= bottom { top + bottom } else { metrics.tmHeight }
+}
+
+// 選字窗與 TSF 宿主都能離線使用。GDI 會複製字型，已有相同字型時省下這份記憶體。
+// 保留原始字型檔，隨 Windows 套件在 THIRD_PARTY_NOTICES.txt 附上兩份 OFL。
+struct PrivateFonts(Vec<usize>);
+
+impl PrivateFonts {
+    fn acquire() -> Arc<Self> {
+        static CACHE: Mutex<Weak<PrivateFonts>> = Mutex::new(Weak::new());
+        let mut cache = CACHE.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(fonts) = cache.upgrade() {
+            return fonts;
+        }
+        let mut handles = Vec::new();
+        let faces: [(PCWSTR, &[u8]); 2] = [
+            (w!("Google Sans Medium"), include_bytes!("../fonts/GoogleSans-Medium.ttf")),
+            (w!("Noto Sans CJK TC Medium"), include_bytes!("../fonts/NotoSansCJKtc-Medium.otf")),
+        ];
+        for (family, bytes) in faces {
+            unsafe {
+                if let Some(font) = find_face(16, &[family]) {
+                    let _ = DeleteObject(HGDIOBJ(font.0));
+                    continue;
+                }
+                let mut count = 0u32;
+                let handle = AddFontMemResourceEx(bytes.as_ptr().cast(), bytes.len() as u32, None, &mut count);
+                if !handle.is_invalid() {
+                    handles.push(handle.0 as usize);
+                }
+            }
+        }
+        let fonts = Arc::new(Self(handles));
+        *cache = Arc::downgrade(&fonts);
+        fonts
+    }
+}
+
+impl Drop for PrivateFonts {
+    fn drop(&mut self) {
+        for &handle in &self.0 {
+            unsafe {
+                let _ = RemoveFontMemResourceEx(HANDLE(handle as *mut c_void));
+            }
+        }
+    }
+}
+
 fn build_theme(dpi: u32, size: u32) -> Theme {
+    let fonts = PrivateFonts::acquire();
     let scale = |px: i32| scaled(px, dpi, size);
     let colors = palette::system_palette();
+    let line_height = scale(24);
+    let selection_pad_y = scale(2);
+    let latin = [w!("Google Sans Medium"), w!("Google Sans"), w!("Noto Sans CJK TC Medium"), w!("Noto Sans CJK TC")];
+    let cjk_faces = [w!("Noto Sans CJK TC Medium"), w!("Noto Sans CJK TC"), w!("Noto Sans TC Medium"), w!("Noto Sans TC")];
     unsafe {
-        let font = CreateFontW(
-            -scale(18),
-            0,
-            0,
-            0,
-            FW_NORMAL.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            DEFAULT_PITCH.0 as u32,
-            w!("Microsoft JhengHei UI"),
-        );
-        let small = CreateFontW(
-            -scale(13),
-            0,
-            0,
-            0,
-            FW_NORMAL.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            DEFAULT_PITCH.0 as u32,
-            w!("Microsoft JhengHei UI"),
-        );
+        let font = ui_font(scale(16), &latin);
+        let cjk = ui_font(scale(16), &cjk_faces);
+        let small = ui_font(scale(12), &latin);
+        let small_cjk = ui_font(scale(12), &cjk_faces);
+        // 與 macOS 相同，數字與頁尾字級為候選字的 2/3，最後才取整數。
+        let number_px = (scale(16) * 2 + 1) / 3;
+        let number = ui_font(number_px, &latin);
+        let number_cjk = ui_font(number_px, &cjk_faces);
+        let dc = GetDC(None);
+        let number_centers = [ink_center(dc, number, "8"), ink_center(dc, number_cjk, "頁")];
+        let ink_centers = [
+            ink_center(dc, font, "8"),
+            ink_center(dc, cjk, "國"),
+            ink_center(dc, small, "8"),
+            ink_center(dc, small_cjk, "國"),
+        ];
+        let tab_center = ink_center(dc, small, "Tab");
+        ReleaseDC(None, dc);
         Theme {
+            _fonts: fonts,
             font,
+            cjk,
+            small,
+            small_cjk,
+            number,
+            number_cjk,
+            number_centers,
+            ink_centers,
+            tab_center,
+            keycap_border: frame::KeycapBorder::new(scale(4), scale(1).max(1), colors),
+            min_width: scaled(160, dpi, STANDARD_FONT_SIZE),
             color_emoji: if colors.color_fonts {
-                color_text::ColorText::new(scale(26) as f32).ok()
+                color_text::ColorText::new(scale(24) as f32).ok()
             } else {
                 None
             },
-            emoji: CreateFontW(
-                -scale(26),
-                0,
-                0,
-                0,
-                FW_NORMAL.0 as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                DEFAULT_PITCH.0 as u32,
-                w!("Segoe UI Emoji"),
-            ),
-            small,
+            emoji: ui_font(scale(24), &[w!("Segoe UI Emoji")]),
             bg: CreateSolidBrush(windows::Win32::Foundation::COLORREF(colors.background)),
-            border: CreateSolidBrush(windows::Win32::Foundation::COLORREF(colors.border)),
             highlight: CreateSolidBrush(windows::Win32::Foundation::COLORREF(colors.selection)),
             colors,
-            pad: scale(8),
-            row: scale(28),
+            window_pad: scale(4),       // 視窗四邊內距
+            selection_margin: scale(4), // 所有排列的反白區左右留白
+            selection_pad_x: scale(4),  // 所有候選共用，切換反白時文字不移動
+            selection_pad_y,
+            selection_corners: frame::SelectionCorners::new(scale(8), colors),
+            frame_radius: scale(12),
+            line_height,
+            column_gap: scale(4),       // 格狀欄距
+            suggestion_gap: scaled(8, dpi, STANDARD_FONT_SIZE),
+            keycap_pad_x: scale(4),
+            note_gap: scale(8),
+            note_min_label: scale(20),
+            key_pad_x: scale(4),
+            candidate_pad_x: scale(4),  // 候選字本身的左右內距，與鍵標分開
+            grid_limit: scale(160),
+            footer_gap: scaled(4, dpi, STANDARD_FONT_SIZE),
+            row: line_height + 2 * selection_pad_y,
             small_row: scale(20),
-            glyph_gap: scaled(6, 96, size),
-            small_glyph_gap: scaled(4, 96, size),
         }
     }
+
 }
 
 impl Drop for Theme {
     fn drop(&mut self) {
         unsafe {
             let _ = DeleteObject(HGDIOBJ(self.font.0));
+            let _ = DeleteObject(HGDIOBJ(self.cjk.0));
+            let _ = DeleteObject(HGDIOBJ(self.small_cjk.0));
             let _ = DeleteObject(HGDIOBJ(self.emoji.0));
             let _ = DeleteObject(HGDIOBJ(self.small.0));
+            let _ = DeleteObject(HGDIOBJ(self.number.0));
+            let _ = DeleteObject(HGDIOBJ(self.number_cjk.0));
             let _ = DeleteObject(HGDIOBJ(self.bg.0));
-            let _ = DeleteObject(HGDIOBJ(self.border.0));
             let _ = DeleteObject(HGDIOBJ(self.highlight.0));
         }
     }
+}
+// 中英混排依字元分段。量寬和繪製採相同的字型與切點，避免 GDI 自行挑選中文字型。
+fn latin(ch: u16) -> bool {
+    ch < 0x0250 || (0x0300..=0x036f).contains(&ch)
+}
+
+impl Theme {
+    fn face(&self, small: bool, is_latin: bool) -> HFONT {
+        match (small, is_latin) {
+            (false, true) => self.font,
+            (false, false) => self.cjk,
+            (true, true) => self.small,
+            (true, false) => self.small_cjk,
+        }
+    }
+
+}
+
+/// 同一列的字依各字型的實際行框置中。沒有傳入位置時只量寬。
+fn inline_text(hdc: HDC, t: &Theme, small: bool, text: &[u16], at: Option<(i32, i32, i32)>) -> i32 {
+    text_runs(hdc, text, at, |is_latin| {
+        let index = 2 * small as usize + (!is_latin) as usize;
+        (t.face(small, is_latin), t.ink_centers[index])
+    })
+}
+
+fn footer_text(hdc: HDC, t: &Theme, text: &[u16], at: Option<(i32, i32, i32)>) -> i32 {
+    text_runs(hdc, text, at, |is_latin| {
+        let font = if is_latin { t.number } else { t.number_cjk };
+        (font, t.number_centers[(!is_latin) as usize])
+    })
+}
+
+fn text_runs(hdc: HDC, text: &[u16], at: Option<(i32, i32, i32)>, face: impl Fn(bool) -> (HFONT, i32)) -> i32 {
+    let mut width = 0;
+    for run in text.chunk_by(|a, b| latin(*a) == latin(*b)) {
+        let (font, center) = face(latin(run[0]));
+        unsafe {
+            let old = SelectObject(hdc, HGDIOBJ(font.0));
+            let mut extent = SIZE::default();
+            let _ = GetTextExtentPoint32W(hdc, run, &mut extent);
+            if let Some((x, y, height)) = at {
+                let top = y + (height - center).div_euclid(2);
+                let _ = TextOutW(hdc, x + width, top, run);
+            }
+            SelectObject(hdc, old);
+            width += extent.cx;
+        }
+    }
+    width
 }
 
 fn measure(hdc: HDC, font: HFONT, text: &[u16]) -> i32 {
@@ -294,10 +482,9 @@ fn measure(hdc: HDC, font: HFONT, text: &[u16]) -> i32 {
     }
 }
 
-/// 鍵標（#112，1、q、;；英文補字沒有），包含與候選之間的空格。
+/// 編號縮小為候選字的 2/3，字母與符號鍵標維持正常字級。
 fn candidate_prefix(i: usize, c: &UiCandidate) -> String {
-    let key = candidate_key(i, c);
-    if key.is_empty() { String::new() } else { format!("{key}. ") }
+    candidate_key(i, c)
 }
 
 /// 大易的空白鍵「␣」。正黑體沒有這個字，讓系統找替代字型不一定畫得出來，所以寬度與筆畫都自己來。
@@ -308,22 +495,43 @@ fn space_key_width(hdc: HDC, font: HFONT) -> i32 {
     measure(hdc, font, &[b'0' as u16])
 }
 
-fn prefix_width(hdc: HDC, font: HFONT, prefix: &[u16]) -> i32 {
-    match prefix.strip_prefix(&[SPACE_KEY]) {
-        Some(rest) => space_key_width(hdc, font) + measure(hdc, font, rest),
+fn numeric_prefix(prefix: &[u16]) -> bool {
+    !prefix.is_empty() && prefix.iter().all(|&ch| (b'0' as u16..=b'9' as u16).contains(&ch))
+}
+
+fn prefix_width(hdc: HDC, t: &Theme, prefix: &[u16]) -> i32 {
+    if prefix.is_empty() {
+        return 0;
+    }
+    let font = if numeric_prefix(prefix) { t.number } else { t.font };
+    2 * t.key_pad_x + match prefix.strip_prefix(&[SPACE_KEY]) {
+        Some(rest) => space_key_width(hdc, t.number) + measure(hdc, t.number, rest),
         None => measure(hdc, font, prefix),
     }
 }
 
-/// 畫鍵標；字型與文字色（`color`）已經選進 `hdc`。
-unsafe fn draw_prefix(hdc: HDC, x: i32, y: i32, font: HFONT, color: u32, prefix: &[u16]) {
+/// 鍵標和候選共用 24px 列高與置中方式；深色、反白及高對比模式保留對比度。
+unsafe fn draw_prefix(hdc: HDC, x: i32, top: i32, t: &Theme, selected: bool, prefix: &[u16]) {
+    let color = t.colors.key_color(selected);
+    let previous = SetTextColor(hdc, windows::Win32::Foundation::COLORREF(color));
+    let numeric = numeric_prefix(prefix);
+    let font = if numeric { t.number } else { t.font };
+    let old = SelectObject(hdc, HGDIOBJ(font.0));
+    let x = x + t.key_pad_x;
+    let y = if numeric {
+        top + (t.line_height - t.number_centers[0]).div_euclid(2)
+    } else {
+        top + (t.line_height - t.ink_centers[0]).div_euclid(2)
+    };
     let Some(rest) = prefix.strip_prefix(&[SPACE_KEY]) else {
         let _ = TextOutW(hdc, x, y, prefix);
+        SetTextColor(hdc, previous);
+        SelectObject(hdc, old);
         return;
     };
     let mut metrics = TEXTMETRICW::default();
     let _ = GetTextMetricsW(hdc, &mut metrics);
-    let width = space_key_width(hdc, font);
+    let width = space_key_width(hdc, t.number);
     let stroke = (width / 8).max(1);
     let (left, right, bottom) = (x + stroke, x + width - stroke, y + metrics.tmAscent + stroke);
     let top = bottom - (width / 2).max(stroke * 3);
@@ -337,53 +545,45 @@ unsafe fn draw_prefix(hdc: HDC, x: i32, y: i32, font: HFONT, color: u32, prefix:
     }
     let _ = DeleteObject(HGDIOBJ(brush.0));
     let _ = TextOutW(hdc, x + width, y, rest);
+    SetTextColor(hdc, previous);
+    SelectObject(hdc, old);
 }
 
-/// 頁碼與按鍵說明。自動列出的候選（auto_listed）方向鍵不選字，只有空白鍵翻頁；只有一頁時空白照常打空白，不寫。
-fn page_line(m: &UiMessage, keys: &str) -> Vec<u16> {
-    let keys = match (m.auto_listed, m.pages > 1) {
-        (false, _) => keys,
-        (true, true) => "空白鍵翻頁",
-        (true, false) => "",
-    };
-    format!("{} / {}　{keys}", m.page, m.pages).trim_end().encode_utf16().collect()
-}
-
-/// 直排候選的文字與附註。鍵標另佔一欄，多排格子則把附註畫在候選下方（grid_texts）。
-fn candidate_line(c: &UiCandidate) -> String {
-    if c.note.is_empty() {
-        c.text.clone()
+/// Windows 收到的頁碼已從 1 起算。依實際列數提示可用的方向鍵。
+fn page_line(m: &UiMessage) -> Vec<u16> {
+    let pages = m.pages.max(1);
+    let mut line = format!("{}/{} 頁", m.page.clamp(1, pages), pages);
+    let hint = if m.auto_listed {
+        if pages > 1 { "空白鍵翻頁" } else { "" }
+    } else if m.columns > 1 && m.candidates.len() > m.columns {
+        "↑ ↓ ← → 移動　　PgUp/PgDn 翻頁"
+    } else if m.columns > 1 {
+        "← → 移動　　↑ ↓  翻頁"
     } else {
-        format!("{}　〔{}〕", c.text, c.note)
+        "← → 翻頁"
+    };
+    if !hint.is_empty() {
+        line.push_str("　　");
+        line.push_str(hint);
+    }
+    line.encode_utf16().collect()
+}
+
+fn visible_note(c: &UiCandidate) -> Option<&str> {
+    match c.note.as_str() {
+        "" | "原始按鍵" => None,
+        "近音" => Some("相近音"),
+        note if note.starts_with("近音 ") => Some("相近音"),
+        note => Some(note),
     }
 }
 
-/// 多排格子裡附註最多佔多寬（含左右留白），以候選列高為單位：4 列高在 96 DPI 是 112 px，「近音 ㄆㄧㄣˊ」
-/// 一行放得下；更長的附註（多字詞的近音讀音）在格子裡折行，不再撐寬整排格子（#230）。
-const NOTE_CAP_ROWS: i32 = 4;
+/// 鍵標、候選文字、右側單行附註分開量測。
 
-/// 多排格子的寬度：取最寬的候選本身，附註只在上限內算進去；至少 3 個列高。
-/// 以前用含附註的整行寬度，一個「〔近音 ㄆㄧㄣˊ〕」就讓 5 欄全部變寬（#230）。
-fn grid_cell_width(labels: &[i32], notes: &[i32], pad: i32, row: i32) -> i32 {
-    let label = labels.iter().map(|w| w + pad * 2).max().unwrap_or(0);
-    let note = notes
-        .iter()
-        .map(|w| (w + pad * 2).min(row * NOTE_CAP_ROWS))
-        .max()
-        .unwrap_or(0);
-    label.max(note).max(row * 3)
-}
-
-/// 多排格子的內容：鍵標、第一行候選本身（一般字級），有附註時下面用小字畫附註（note_text）。
-/// Emoji 整格置中由彩色字型一次畫完，鍵標接在候選前面，不另外分開。
-fn grid_texts<'a>(m: &UiMessage, i: usize, c: &'a UiCandidate) -> (Vec<u16>, Vec<u16>, Option<&'a str>) {
-    let note = (!c.note.is_empty()).then_some(c.note.as_str());
-    let (prefix, label) = if m.kind == "emoji" {
-        (String::new(), candidate_prefix(i, c) + &c.text)
-    } else {
-        (candidate_prefix(i, c), c.text.clone())
-    };
-    (prefix.encode_utf16().collect(), label.encode_utf16().collect(), note)
+/// 鍵標和候選分開繪製，彩色 Emoji 也沿用一般鍵標的字型及顏色。
+fn grid_texts(i: usize, c: &UiCandidate) -> (Vec<u16>, Vec<u16>, Option<&str>) {
+    let note = visible_note(c);
+    (candidate_prefix(i, c).encode_utf16().collect(), c.text.encode_utf16().collect(), note)
 }
 
 /// 多排的鍵標欄寬：字母鍵標寬度不同，跟直排（vertical_lines）一樣取這一頁最寬的，上下排的候選才對齊（#458）。
@@ -391,40 +591,39 @@ fn grid_key_width(m: &UiMessage, t: &Theme, hdc: HDC) -> i32 {
     m.candidates
         .iter()
         .enumerate()
-        .map(|(i, c)| prefix_width(hdc, grid_font(m, t), &grid_texts(m, i, c).0))
+        .map(|(i, c)| prefix_width(hdc, t, &candidate_prefix(i, c).encode_utf16().collect::<Vec<_>>()))
         .max()
         .unwrap_or(0)
 }
 
-/// 附註依空白分成字詞與音節，逐個排進格子寬，放不下才換行。GDI 自己折行會在注音符號之間斷開，
-/// 「近音 ㄓㄨˇ ㄕˋ」的聲調會單獨掉到下一行；這裡只在空白處換行，單一音節比格子寬時才交給 GDI 斷字。
-fn break_note(words: &[(&str, i32)], space: i32, width: i32) -> String {
-    let mut out = String::new();
-    let mut used = 0;
-    for (i, (word, w)) in words.iter().enumerate() {
-        if i > 0 {
-            if used + space + w > width {
-                out.push_str("\r\n");
-                used = 0;
-            } else {
-                out.push(' ');
-                used += space;
-            }
-        }
-        out.push_str(word);
-        used += w;
-    }
-    out
+/// 附註靠右，空間不足時至少保留一個候選字的位置，附註尾端以省略號收尾。
+fn note_width(hdc: HDC, t: &Theme, note: Option<&str>) -> i32 {
+    note.map_or(0, |s| measure(hdc, t.face(true, s.is_ascii()), &s.encode_utf16().collect::<Vec<_>>()))
 }
 
-fn note_text(hdc: HDC, font: HFONT, note: &str, width: i32) -> Vec<u16> {
-    let wide = |s: &str| s.encode_utf16().collect::<Vec<_>>();
-    let words: Vec<(&str, i32)> = note
-        .split(' ')
-        .filter(|w| !w.is_empty())
-        .map(|w| (w, measure(hdc, font, &wide(w))))
-        .collect();
-    wide(&break_note(&words, measure(hdc, font, &wide(" ")), width))
+fn note_space(t: &Theme, width: i32, available: i32) -> i32 {
+    if width == 0 || available <= t.note_min_label + t.note_gap {
+        return 0;
+    }
+    (width + t.note_gap).min(available - t.note_min_label)
+}
+
+unsafe fn draw_note(hdc: HDC, t: &Theme, rect: &mut RECT, note: &str, width: i32, selected: bool) {
+    let space = note_space(t, width, rect.right - rect.left);
+    if space == 0 {
+        return;
+    }
+    let mut area = *rect;
+    rect.right -= space;
+    area.left = rect.right + t.note_gap;
+    let font = t.face(true, note.is_ascii());
+    let old = SelectObject(hdc, HGDIOBJ(font.0));
+    let color = if selected { t.colors.selected_text } else { t.colors.hint };
+    let previous = SetTextColor(hdc, windows::Win32::Foundation::COLORREF(color));
+    let mut text: Vec<u16> = note.encode_utf16().collect();
+    DrawTextW(hdc, &mut text, &mut area, DT_SINGLELINE | DT_RIGHT | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    SetTextColor(hdc, previous);
+    SelectObject(hdc, old);
 }
 
 /// 補全提示列開頭畫成鍵帽的按鍵名稱。以前用 ⇥，看不出是哪個鍵。
@@ -432,26 +631,21 @@ fn accept_key(m: &UiMessage) -> &'static str {
     if m.suggestion_right { "→" } else { "Tab" }
 }
 
-/// 鍵帽的寬度（小字，左右各留半個 pad）。
+/// 鍵帽內的按鍵文字左右各留 4px。
 fn keycap_width(t: &Theme, hdc: HDC, key: &str) -> i32 {
-    measure(hdc, t.small, &key.encode_utf16().collect::<Vec<_>>()) + t.pad
+    measure(hdc, t.small, &key.encode_utf16().collect::<Vec<_>>()) + 2 * t.keycap_pad_x
 }
 
 /// 在一列裡垂直置中畫鍵帽：圓角外框加小字。
 unsafe fn draw_keycap(hdc: HDC, x: i32, y: i32, row: i32, t: &Theme, key: &str) {
     let top = y + (row - t.small_row) / 2;
-    let mut rect = RECT { left: x, top, right: x + keycap_width(t, hdc, key), bottom: top + t.small_row };
-    let pen = CreatePen(PS_SOLID, (t.pad / 8).max(1), windows::Win32::Foundation::COLORREF(t.colors.hint));
-    let old_pen = SelectObject(hdc, HGDIOBJ(pen.0));
-    let old_brush = SelectObject(hdc, HGDIOBJ(t.bg.0));
-    let _ = RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, t.pad, t.pad);
-    SelectObject(hdc, old_brush);
-    SelectObject(hdc, old_pen);
-    let _ = DeleteObject(HGDIOBJ(pen.0));
+    let rect = RECT { left: x, top, right: x + keycap_width(t, hdc, key), bottom: top + t.small_row };
+    t.keycap_border.draw(hdc, rect);
     let old_font = SelectObject(hdc, HGDIOBJ(t.small.0));
-    SetTextColor(hdc, windows::Win32::Foundation::COLORREF(t.colors.text));
-    let mut text: Vec<u16> = key.encode_utf16().collect();
-    DrawTextW(hdc, &mut text, &mut rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SetTextColor(hdc, windows::Win32::Foundation::COLORREF(t.colors.key_color(false)));
+    let text: Vec<u16> = key.encode_utf16().collect();
+    let center = if key == "Tab" { t.tab_center } else { t.ink_centers[2] };
+    let _ = TextOutW(hdc, x + t.keycap_pad_x, top + (t.small_row - center).div_euclid(2), &text);
     SelectObject(hdc, old_font);
 }
 
@@ -463,38 +657,24 @@ enum Row {
     Reading,
     Suggestion,
     Small,
-    Candidate { highlighted: bool, prefix: Vec<u16> },
+    Footer,
+    Candidate { highlighted: bool, index: usize, prefix: Vec<u16> },
 }
 
 impl Row {
-    fn prefix(&self) -> Option<&[u16]> {
-        match self {
-            Row::Candidate { prefix, .. } if !prefix.is_empty() => Some(prefix),
-            _ => None,
-        }
-    }
-
     /// 列高；提示列與 common::header_height 用同一個值，命中測試才對得上。
     fn height(&self, t: &Theme) -> i32 {
         match self {
             Row::Notice | Row::Reading | Row::Suggestion => notice_row(t.small_row),
-            Row::Small => t.small_row,
+            Row::Small | Row::Footer => t.small_row,
             Row::Candidate { .. } => t.row,
         }
     }
-    fn font(&self, t: &Theme) -> HFONT {
-        if *self == Row::Small {
-            t.small
-        } else {
-            t.font
-        }
-    }
-    /// 字的高度（垂直置中用）。
-    fn glyph(&self, t: &Theme) -> i32 {
-        if *self == Row::Small {
-            t.small_row - t.small_glyph_gap
-        } else {
-            t.row - t.glyph_gap
+
+    fn inset(&self, t: &Theme) -> i32 {
+        match self {
+            Row::Suggestion => t.suggestion_gap,
+            _ => 0,
         }
     }
 }
@@ -515,48 +695,50 @@ fn lines(m: &UiMessage) -> Vec<(Vec<u16>, Row)> {
     }
     for (i, c) in m.candidates.iter().enumerate() {
         out.push((
-            candidate_line(c).encode_utf16().collect(),
+            c.text.encode_utf16().collect(),
             Row::Candidate {
+                index: i,
                 highlighted: i as i64 == m.highlight,
                 prefix: candidate_prefix(i, c).encode_utf16().collect(),
             },
         ));
     }
-    if m.pages > 1 {
-        out.push((
-            page_line(m, "← → 翻頁"),
-            Row::Small,
-        ));
+    if !m.candidates.is_empty() {
+        out.push((page_line(m), Row::Footer));
     }
     out
 }
 
-/// 直排鍵標是比例字型（#421），用本頁最寬的鍵標決定候選起點；鍵標留空的候選也對齊，整頁都沒有鍵標（英文補字、
-/// 大易按空白之前）就從左邊開始。量窗與繪製共用，標題、提示、頁碼仍從左邊開始。補全提示接在 Tab 鍵帽之後。
+/// 用本頁最寬的鍵標決定候選起點；沒有鍵標的也對齊。補全提示接在 Tab 鍵帽之後。
 fn vertical_lines(m: &UiMessage, t: &Theme, hdc: HDC) -> impl Iterator<Item = (Vec<u16>, Row, i32)> {
     let rows = lines(m);
-    let column = rows.iter()
-        .filter_map(|(_, row)| row.prefix())
-        .map(|prefix| prefix_width(hdc, t.font, prefix))
-        .max()
-        .unwrap_or(0);
-    let keycap = keycap_width(t, hdc, accept_key(m)) + t.pad;
+    let column = grid_key_width(m, t, hdc);
+    let keycap = suggestion_offset(m, t, hdc);
+    let candidate_start = column + t.candidate_pad_x;
     rows.into_iter().map(move |(text, row)| {
         let offset = match row {
             Row::Suggestion => keycap,
-            Row::Candidate { .. } => column,
+            Row::Candidate { .. } => candidate_start,
             _ => 0,
         };
         (text, row, offset)
     })
 }
 
-fn grid_font(m: &UiMessage, t: &Theme) -> HFONT {
+// 折行時交由 GDI 用同一個字型量測與換行，避免跨段的斷行位置不同。
+fn wrap_font(m: &UiMessage, t: &Theme, text: &[u16]) -> HFONT {
     if m.kind == "emoji" {
         t.emoji
     } else {
-        t.font
+        t.face(false, text.iter().all(|&ch| latin(ch)))
     }
+}
+
+unsafe fn label_height(m: &UiMessage, t: &Theme, hdc: HDC, text: &[u16], width: i32) -> i32 {
+    if m.kind != "emoji" && inline_text(hdc, t, false, text, None) <= width {
+        return t.line_height;
+    }
+    text_height(hdc, wrap_font(m, t, text), text, width).max(t.line_height)
 }
 
 // 單欄 Emoji 仍用彩色格子；量測、繪製與滑鼠命中必須採同一份幾何。
@@ -580,87 +762,217 @@ unsafe fn text_height(hdc: HDC, font: HFONT, text: &[u16], width: i32) -> i32 {
     rect.bottom - rect.top
 }
 
-fn grid_row(m: &UiMessage, width: i32, t: &Theme, hdc: HDC) -> i32 {
-    unsafe {
-        let cells = candidate_cells(m, width, t.pad, t.row, t.small_row);
-        let mut height = t.row;
-        let keys = grid_key_width(m, t, hdc);
-        for (index, cell) in cells.iter().enumerate() {
-            let inner = cell.width - t.pad * 2;
-            let (_, label, note) = grid_texts(m, index, &m.candidates[index]);
-            let mut text = text_height(hdc, grid_font(m, t), &label, inner - keys);
-            if let Some(note) = note {
-                text += text_height(hdc, t.small, &note_text(hdc, t.small, note, inner), inner);
-            }
-            height = height.max(text + t.pad * 2);
-        }
-        height
+/// 所有排列共用反白到內容的縮排。格狀只在相鄰反白框之間加欄距。
+fn item_inset(t: &Theme) -> i32 {
+    (t.window_pad - t.selection_margin).max(0)
+}
+
+// Windows 單列橫排使用每頁的選字鍵數，多排固定 4 或 5 欄，末頁也維持等寬。
+fn horizontal(m: &UiMessage) -> bool {
+    m.columns > 5 && m.kind != "emoji" && !m.candidates.is_empty() && m.candidates.len() <= m.columns
+}
+
+fn heading_inset(m: &UiMessage, t: &Theme, h: &str) -> i32 {
+    if h == m.suggestion {
+        t.suggestion_gap
+    } else {
+        0
     }
 }
 
-fn grid_size(m: &UiMessage, max_width: i32, t: &Theme, hdc: HDC) -> (i32, i32) {
-    let columns = m.columns.clamp(1, 10) as i32;
-    let mut labels = Vec::with_capacity(m.candidates.len());
-    let mut notes = Vec::new();
-    let keys = grid_key_width(m, t, hdc);
-    for (i, candidate) in m.candidates.iter().enumerate() {
-        let (_, label, note) = grid_texts(m, i, candidate);
-        labels.push(keys + measure(hdc, grid_font(m, t), &label));
-        if let Some(note) = note {
-            notes.push(measure(hdc, t.small, &note.encode_utf16().collect::<Vec<_>>()));
+fn suggestion_offset(m: &UiMessage, t: &Theme, hdc: HDC) -> i32 {
+    keycap_width(t, hdc, accept_key(m)) + t.suggestion_gap
+}
+
+// 均分剩餘空間。工作區太窄時先保留短詞寬度，較長的詞折行。
+fn distribute(widths: &mut [i32], available: i32) {
+    let mut spare = available - widths.iter().sum::<i32>();
+    let mut remaining = widths.len() as i32;
+    if spare < 0 {
+        let mut order: Vec<_> = (0..widths.len()).collect();
+        order.sort_unstable_by_key(|&i| widths[i]);
+        let mut space = available;
+        for i in order {
+            widths[i] = widths[i].min((space / remaining).max(1));
+            space -= widths[i];
+            remaining -= 1;
+        }
+    } else {
+        for width in widths {
+            let extra = spare / remaining;
+            *width += extra;
+            spare -= extra;
+            remaining -= 1;
         }
     }
-    let cell = grid_cell_width(&labels, &notes, t.pad, t.row);
+}
+
+struct Grid {
+    width: i32,
+    height: i32,
+    cells: Vec<CandidateCell>,
+    keys: Vec<i32>,
+    notes: Vec<i32>,
+}
+
+/// 量測、繪製和點選共用格子座標。
+fn grid_layout(m: &UiMessage, max_width: i32, t: &Theme, hdc: HDC) -> Grid {
+    let single = horizontal(m);
+    let columns = if single { m.candidates.len() } else { m.columns.clamp(1, 10) } as i32;
+    let mut keys = Vec::with_capacity(m.candidates.len());
+    let mut widths = Vec::with_capacity(m.candidates.len());
+    let mut notes = Vec::with_capacity(m.candidates.len());
+    let common_key = if single { 0 } else { grid_key_width(m, t, hdc) };
+    let padding = 2 * (item_inset(t) + t.selection_pad_x);
+    for (i, candidate) in m.candidates.iter().enumerate() {
+        let (prefix, label, note) = grid_texts(i, candidate);
+        let width = if m.kind == "emoji" {
+            measure(hdc, t.emoji, &label)
+        } else {
+            inline_text(hdc, t, false, &label, None)
+        };
+        let key = if single { prefix_width(hdc, t, &prefix) } else { common_key };
+        keys.push(key);
+        let label_width = key + width + 2 * t.candidate_pad_x;
+        let note = note_width(hdc, t, note);
+        notes.push(note);
+        let gap = if note > 0 { t.note_gap } else { 0 };
+        let natural = label_width + gap + note + padding;
+        // 多排單格限制在 160px，顏文字 240px。短詞維持原本的最小格寬。
+        let cap = if m.kind == "kaomoji" { t.grid_limit * 3 / 2 } else { t.grid_limit };
+        let cell = if single { natural } else { natural.clamp(t.line_height * 3, cap) };
+        widths.push(cell);
+    }
+    let content = if single {
+        widths.iter().sum::<i32>()
+    } else {
+        widths.iter().copied().max().unwrap_or(0) * columns
+    };
     let headings = header_lines(m)
         .iter()
         .map(|h| {
-            let font = if large_heading(m, h) { t.font } else { t.small };
-            measure(hdc, font, &h.encode_utf16().collect::<Vec<_>>()) + t.pad * 3
+            let offset = if *h == m.suggestion { suggestion_offset(m, t, hdc) } else { 0 };
+            inline_text(hdc, t, !large_heading(m, h), &h.encode_utf16().collect::<Vec<_>>(), None)
+                + 2 * (t.window_pad + heading_inset(m, t, h)) + offset
         })
         .max()
         .unwrap_or(0);
-    let width = (cell * columns + t.pad * 2 + (columns - 1) * (t.pad / 2))
+    let footer_width = if m.candidates.is_empty() { 0 } else { footer_width(hdc, t, &page_line(m)) };
+    let gaps = 2 * t.selection_margin + (columns - 1) * t.column_gap;
+    let minimum = if m.candidates.is_empty() { 0 } else { t.min_width };
+    let width = (content + gaps).max(minimum)
         .max(headings)
+        .max(footer_width)
         .min(max_width)
         .max(1);
-    let row = grid_row(m, width, t, hdc);
+    let inset = item_inset(t);
+    let mut cells = candidate_cells(m, width + 2 * inset, t.window_pad, t.column_gap, t.row, t.small_row);
+    if single {
+        distribute(&mut widths, width - gaps);
+    }
+    let mut left = t.selection_margin;
+    let mut row = t.row;
+    for (i, cell) in cells.iter_mut().enumerate() {
+        if single {
+            cell.left = left;
+            cell.width = widths[i];
+            left += cell.width + t.column_gap;
+        } else {
+            cell.left -= inset;
+        }
+        let inner = cell.width - padding;
+        let label: Vec<u16> = m.candidates[i].text.encode_utf16().collect();
+        let available = inner - keys[i] - 2 * t.candidate_pad_x;
+        let width = (available - note_space(t, notes[i], available)).max(1);
+        unsafe {
+            let text = label_height(m, t, hdc, &label, width);
+            row = row.max(text + 2 * t.selection_pad_y);
+        }
+    }
+    for (i, cell) in cells.iter_mut().enumerate() {
+        cell.top += (i as i32 / columns) * (row - t.row);
+        cell.height = row;
+    }
     let rows = (m.candidates.len() as i32 + columns - 1) / columns;
-    (width, 2 * t.pad + row * rows + header_height(m, t.small_row) + t.small_row)
+    let footer_height = if m.candidates.is_empty() { 0 } else { t.footer_gap + t.small_row };
+    let height = 2 * t.window_pad + row * rows + header_height(m, t.small_row) + footer_height;
+    Grid { width, height, cells, keys, notes }
 }
 
-unsafe fn draw_grid(m: &UiMessage, hdc: HDC, width: i32, t: &Theme) {
-    let row = grid_row(m, width, t, hdc);
-    let mut heading_y = t.pad;
-    let small_old = SelectObject(hdc, HGDIOBJ(t.small.0));
+fn footer_width(hdc: HDC, t: &Theme, text: &[u16]) -> i32 {
+    footer_text(hdc, t, text, None) + 2 * (t.window_pad + t.selection_pad_x + t.key_pad_x)
+}
+
+fn draw_footer(hdc: HDC, t: &Theme, text: &[u16], width: i32, y: i32) {
+    let x = t.window_pad + t.selection_pad_x + t.key_pad_x;
+    let at = Some((x, y, t.small_row));
+    if footer_text(hdc, t, text, None) <= width - 2 * x {
+        footer_text(hdc, t, text, at);
+        return;
+    }
+    // 工作區太窄時，頁尾只顯示一行。
+    let mut clipped = text.to_vec();
+    while let Some(last) = clipped.last_mut() {
+        *last = '…' as u16;
+        if footer_text(hdc, t, &clipped, None) <= width - 2 * x {
+            footer_text(hdc, t, &clipped, at);
+            break;
+        }
+        clipped.pop();
+    }
+}
+
+/// 所有排列共用反白、編號與文字內距。傳回候選字可繪製的區域。
+unsafe fn begin_candidate(hdc: HDC, t: &Theme, mut rect: RECT, selected: bool, prefix: &[u16], offset: i32) -> RECT {
+    if selected {
+        // 先填滿底色，GDI 完成後由 frame 補上快取的反鋸齒圓角。
+        FillRect(hdc, &rect, t.highlight);
+    }
+    let color = if selected { t.colors.selected_text } else { t.colors.text };
+    SetTextColor(hdc, windows::Win32::Foundation::COLORREF(color));
+    rect.top += t.selection_pad_y;
+    rect.bottom -= t.selection_pad_y;
+    let padding = item_inset(t) + t.selection_pad_x;
+    rect.left += padding;
+    rect.right -= padding;
+    if !prefix.is_empty() {
+        draw_prefix(hdc, rect.left, rect.top, t, selected, prefix);
+    }
+    rect.left += offset;
+    rect.right -= t.key_pad_x;
+    rect
+}
+
+unsafe fn draw_grid(m: &UiMessage, hdc: HDC, width: i32, t: &Theme) -> Option<RECT> {
+    let mut selection = None;
+    let Grid { cells, keys, notes, .. } = grid_layout(m, width, t, hdc);
+    let mut heading_y = t.window_pad;
     for heading in header_lines(m) {
         let notice = !m.notice.is_empty() && heading == m.notice;
-        let (color, font, height) = if notice {
-            (t.colors.notice, t.font, notice_row(t.small_row))
-        } else if large_heading(m, heading) {
-            (t.colors.text, t.font, notice_row(t.small_row))
-        } else {
-            (t.colors.hint, t.small, t.small_row)
-        };
+        let small = !large_heading(m, heading);
+        let color = if notice { t.colors.notice } else if small { t.colors.hint } else { t.colors.text };
+        let height = heading_height(m, heading, t.small_row);
         SetTextColor(hdc, windows::Win32::Foundation::COLORREF(color));
-        SelectObject(hdc, HGDIOBJ(font.0));
         let text: Vec<u16> = heading.encode_utf16().collect();
-        let _ = TextOutW(hdc, t.pad, heading_y, &text);
+        let mut x = t.window_pad + heading_inset(m, t, heading);
+        if heading == m.suggestion {
+            draw_keycap(hdc, x, heading_y, height, t, accept_key(m));
+            x += suggestion_offset(m, t, hdc);
+            SetTextColor(hdc, windows::Win32::Foundation::COLORREF(color));
+        }
+        inline_text(hdc, t, small, &text, Some((x, heading_y, height)));
         heading_y += height;
     }
-    SelectObject(hdc, small_old);
-    let old = SelectObject(hdc, HGDIOBJ(grid_font(m, t).0));
-    let cells = candidate_cells(m, width, t.pad, row, t.small_row);
-    let keys = grid_key_width(m, t, hdc);
     for (i, cell) in cells.iter().enumerate() {
         let selected = i as i64 == m.highlight;
-        let mut rect = RECT {
+        let bounds = RECT {
             left: cell.left,
             top: cell.top,
             right: cell.left + cell.width,
             bottom: cell.top + cell.height,
         };
         if selected {
-            FillRect(hdc, &rect, t.highlight);
+            selection = Some(bounds);
         }
         let foreground = if selected {
             t.colors.selected_text
@@ -672,53 +984,37 @@ unsafe fn draw_grid(m: &UiMessage, hdc: HDC, width: i32, t: &Theme) {
         } else {
             t.colors.background
         };
-        let (prefix, mut text, note) = grid_texts(m, i, &m.candidates[i]);
+        let (prefix, mut text, note) = grid_texts(i, &m.candidates[i]);
+        let mut rect = begin_candidate(hdc, t, bounds, selected, &prefix, keys[i] + t.candidate_pad_x);
+        if let Some(note) = note {
+            draw_note(hdc, t, &mut rect, note, notes[i], selected);
+        }
+        let available = (rect.right - rect.left).max(1);
         if m.kind == "emoji"
             && t.color_emoji.as_ref().is_some_and(|renderer| {
-                renderer
-                    .draw(hdc, rect, &text, foreground, background)
-                    .is_ok()
+                renderer.draw(hdc, rect, &text, foreground, background).is_ok()
             })
         {
             continue;
         }
-        SetTextColor(hdc, windows::Win32::Foundation::COLORREF(foreground));
-        rect.left += t.pad;
-        rect.right -= t.pad;
-        rect.top += t.pad / 2;
-        let flags = GRID_TEXT
-            | if m.kind == "emoji" {
-                DT_CENTER
-            } else {
-                Default::default()
-            };
-        let label_height = text_height(hdc, grid_font(m, t), &text, rect.right - rect.left - keys);
-        if !prefix.is_empty() {
-            draw_prefix(hdc, rect.left, rect.top, grid_font(m, t), foreground, &prefix);
+
+        if m.kind != "emoji" && inline_text(hdc, t, false, &text, None) <= available {
+            inline_text(hdc, t, false, &text, Some((rect.left, rect.top, rect.bottom - rect.top)));
+        } else {
+            let mut label_rect = rect;
+            let old = SelectObject(hdc, HGDIOBJ(wrap_font(m, t, &text).0));
+            let flags = if m.kind == "emoji" { GRID_TEXT | DT_CENTER } else { GRID_TEXT };
+            DrawTextW(hdc, &mut text, &mut label_rect, flags);
+            SelectObject(hdc, old);
         }
-        rect.left += keys;
-        DrawTextW(hdc, &mut text, &mut rect, flags);
-        rect.left -= keys;
-        // 附註畫在候選下方、小字提示色（選取時跟候選同色），像 macOS 多排一樣在格子裡折行，不撐寬格子（#230）。
-        if let Some(note) = note {
-            rect.top += label_height;
-            let mut note = note_text(hdc, t.small, note, rect.right - rect.left);
-            SelectObject(hdc, HGDIOBJ(t.small.0));
-            SetTextColor(
-                hdc,
-                windows::Win32::Foundation::COLORREF(if selected { t.colors.selected_text } else { t.colors.hint }),
-            );
-            DrawTextW(hdc, &mut note, &mut rect, GRID_TEXT);
-            SelectObject(hdc, HGDIOBJ(grid_font(m, t).0));
-        }
+
     }
-    SelectObject(hdc, old);
-    let bottom = cells.last().map(|cell| cell.top + row).unwrap_or(heading_y);
-    let old = SelectObject(hdc, HGDIOBJ(t.small.0));
-    SetTextColor(hdc, windows::Win32::Foundation::COLORREF(t.colors.hint));
-    let text = page_line(m, "方向鍵移動 · PgUp/PgDn 翻頁");
-    let _ = TextOutW(hdc, t.pad, bottom, &text);
-    SelectObject(hdc, old);
+    let bottom = cells.last().map(|cell| cell.top + cell.height).unwrap_or(heading_y);
+    if !m.candidates.is_empty() {
+        SetTextColor(hdc, windows::Win32::Foundation::COLORREF(t.colors.key_color(false)));
+        draw_footer(hdc, t, &page_line(m), width, bottom + t.footer_gap);
+    }
+    selection
 }
 
 
@@ -814,15 +1110,29 @@ fn exclusive_fullscreen(foreground: HWND) -> bool {
 fn window_size(m: &UiMessage, t: &Theme, hdc: HDC, max_width: i32) -> (i32, i32) {
     // Emoji 的單欄退回也使用同一個彩色字型路徑。
     if uses_grid(m) {
-        return grid_size(m, max_width, t, hdc);
+        let grid = grid_layout(m, max_width, t, hdc);
+        return (grid.width, grid.height);
     }
     let mut width = 0;
-    let mut height = t.pad;
+    let mut height = t.window_pad;
     for (text, row, offset) in vertical_lines(m, t, hdc) {
-        width = width.max(offset + measure(hdc, row.font(t), &text));
+        if row == Row::Footer {
+            height += t.footer_gap;
+            width = width.max(footer_width(hdc, t, &text) - 2 * t.window_pad);
+        } else {
+            let extra = if let Row::Candidate { index, .. } = row {
+                let note = note_width(hdc, t, visible_note(&m.candidates[index]));
+                let gap = if note > 0 { t.note_gap } else { 0 };
+                2 * t.selection_pad_x + t.candidate_pad_x + t.key_pad_x + gap + note
+            } else {
+                2 * row.inset(t)
+            };
+            width = width.max(offset + inline_text(hdc, t, row == Row::Small, &text, None) + extra);
+        }
         height += row.height(t);
     }
-    ((width + t.pad * 3).max(t.row * 3), height + t.pad)
+    let minimum = if m.candidates.is_empty() { 0 } else { t.min_width };
+    ((width + 2 * t.window_pad).max(minimum).min(max_width), height + t.window_pad)
 }
 
 /// 候選窗可以用的字級（#396）：從要求的字級每次小 2，最小到標準；要求的字級不大於標準時只有它自己。
@@ -947,9 +1257,13 @@ pub fn present(hwnd: HWND, m: UiMessage) {
         let work = (info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top);
         let memo = with_state(hwnd, |s| s.borrow().memo).flatten();
         let hdc = GetDC(Some(hwnd));
-        let (size, width, height, memo) = layout(&m, dpi, hdc, work, memo);
+        let margin = frame::margin(dpi);
+        let available = ((work.0 - 2 * margin).max(1), (work.1 - 2 * margin).max(1));
+        let (size, width, height, memo) = layout(&m, dpi, hdc, available, memo);
         ReleaseDC(Some(hwnd), hdc);
-        let bounds = placement::place(m.x, m.y, m.h, width, height, info.rcWork);
+        let bounds = placement::place(
+            m.x.saturating_sub(margin), m.y, m.h, width + 2 * margin, height + 2 * margin, info.rcWork,
+        );
         // 提示幾秒後自動收起（WM_TIMER）；每次新的提示重新計時，沒有提示或標示中的說明就不計時。
         if notice_expires(&m) {
             SetTimer(Some(hwnd), NOTICE_TIMER, NOTICE_MS, None);
@@ -976,77 +1290,90 @@ pub fn present(hwnd: HWND, m: UiMessage) {
     }
 }
 
+
 fn paint(hwnd: HWND) {
     unsafe {
         let mut ps = PAINTSTRUCT::default();
-        let hdc = BeginPaint(hwnd, &mut ps);
-        draw(hwnd, hdc);
+        let _ = BeginPaint(hwnd, &mut ps);
+        draw(hwnd, None);
         let _ = EndPaint(hwnd, &ps);
     }
 }
 
 /// WM_PAINT 與 WM_PRINTCLIENT 共用繪製，截圖不必讀取整個桌面。
-unsafe fn draw(hwnd: HWND, hdc: HDC) {
+unsafe fn draw(hwnd: HWND, print: Option<HDC>) {
     let dpi = GetDpiForWindow(hwnd);
     let shown = shown(hwnd);
     let t = theme(dpi, shown.as_ref().map_or(STANDARD_FONT_SIZE, |(_, size)| *size));
     let mut rc = RECT::default();
     let _ = GetClientRect(hwnd, &mut rc);
-    paint_message(hdc, rc, shown.as_ref().map(|(m, _)| m), &t);
+    frame::render(hwnd, print, rc, dpi, t.frame_radius, t.colors, &t.selection_corners, |hdc, body| {
+        paint_message(hdc, body, shown.as_ref().map(|(m, _)| m), &t)
+    });
 }
 
-unsafe fn paint_message(hdc: HDC, rc: RECT, message: Option<&UiMessage>, t: &Theme) {
-    FillRect(hdc, &rc, t.border);
-    let inner = RECT {
-        left: rc.left + 1,
-        top: rc.top + 1,
-        right: rc.right - 1,
-        bottom: rc.bottom - 1,
-    };
-    FillRect(hdc, &inner, t.bg);
+unsafe fn paint_message(hdc: HDC, rc: RECT, message: Option<&UiMessage>, t: &Theme) -> Option<RECT> {
+    let mut selection = None;
+    FillRect(hdc, &rc, t.bg);
     SetBkMode(hdc, TRANSPARENT);
     if let Some(m) = message {
         if uses_grid(m) {
-            draw_grid(m, hdc, rc.right - rc.left, t);
-            return;
+            return draw_grid(m, hdc, rc.right - rc.left, t);
         }
-        let mut y = t.pad;
+        let mut y = t.window_pad;
         for (text, kind, offset) in vertical_lines(m, t, hdc) {
+            if kind == Row::Footer {
+                y += t.footer_gap;
+            }
             let row = kind.height(t);
-            let highlighted = matches!(kind, Row::Candidate { highlighted: true, .. });
-            if highlighted {
-                let r = RECT {
-                    left: inner.left + t.pad / 2,
+            if let Row::Candidate { highlighted, index, ref prefix } = kind {
+                let bounds = RECT {
+                    left: rc.left + t.selection_margin,
                     top: y,
-                    right: inner.right - t.pad / 2,
+                    right: rc.right - t.selection_margin,
                     bottom: y + row,
                 };
-                FillRect(hdc, &r, t.highlight);
+                if highlighted {
+                    selection = Some(bounds);
+                }
+                let mut label = begin_candidate(hdc, t, bounds, highlighted, prefix, offset);
+                if let Some(note) = visible_note(&m.candidates[index]) {
+                    draw_note(hdc, t, &mut label, note, note_width(hdc, t, Some(note)), highlighted);
+                }
+                if inline_text(hdc, t, false, &text, None) <= label.right - label.left {
+                    inline_text(hdc, t, false, &text, Some((label.left, label.top, t.line_height)));
+                } else {
+                    let mut clipped = text;
+                    let old = SelectObject(hdc, HGDIOBJ(wrap_font(m, t, &clipped).0));
+                    DrawTextW(hdc, &mut clipped, &mut label, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER | DT_NOPREFIX);
+                    SelectObject(hdc, old);
+                }
+                y += row;
+                continue;
             }
-            let color = if highlighted {
-                t.colors.selected_text
-            } else if kind == Row::Notice {
+            let color = if kind == Row::Notice {
                 t.colors.notice
+            } else if kind == Row::Footer {
+                t.colors.key_color(false)
             } else if kind == Row::Small {
                 t.colors.hint
             } else {
                 t.colors.text
             };
-            let x = inner.left + t.pad;
+            let x = rc.left + t.window_pad + kind.inset(t);
             if kind == Row::Suggestion {
                 draw_keycap(hdc, x, y, row, t, accept_key(m));
             }
-            let old = SelectObject(hdc, HGDIOBJ(kind.font(t).0));
-            let top = y + (row - kind.glyph(t)) / 2;
             SetTextColor(hdc, windows::Win32::Foundation::COLORREF(color));
-            if let Some(prefix) = kind.prefix() {
-                draw_prefix(hdc, x, top, kind.font(t), color, prefix);
+            if kind == Row::Footer {
+                draw_footer(hdc, t, &text, rc.right - rc.left, y);
+            } else {
+                inline_text(hdc, t, kind == Row::Small, &text, Some((x + offset, y, row)));
             }
-            let _ = TextOutW(hdc, x + offset, top, &text);
-            SelectObject(hdc, old);
             y += row;
         }
     }
+    selection
 }
 
 /// 候選窗的視窗訊息；不是候選窗負責的訊息回傳 None，由呼叫端交給 DefWindowProc。
@@ -1079,7 +1406,7 @@ pub fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
                 Some(LRESULT(0))
             }
             WM_PRINTCLIENT => {
-                draw(hwnd, HDC(wparam.0 as *mut c_void));
+                draw(hwnd, Some(HDC(wparam.0 as *mut c_void)));
                 Some(LRESULT(0))
             }
             WM_PAINT => {
@@ -1120,8 +1447,10 @@ fn without_notice(mut m: UiMessage) -> UiMessage {
 
 /// size 是實際畫的字級（View.size），命中範圍跟繪製用同一份。
 unsafe fn click(hwnd: HWND, m: &UiMessage, size: u32, lparam: LPARAM) {
-    let t = theme(GetDpiForWindow(hwnd), size);
-    let y = ((lparam.0 >> 16) as u16) as i16 as i32;
+    let dpi = GetDpiForWindow(hwnd);
+    let t = theme(dpi, size);
+    let margin = frame::margin(dpi);
+    let y = ((lparam.0 >> 16) as u16) as i16 as i32 - margin;
     let target = HWND(m.target as usize as *mut c_void);
     let mut target_pid = 0;
     GetWindowThreadProcessId(target, Some(&mut target_pid));
@@ -1129,19 +1458,24 @@ unsafe fn click(hwnd: HWND, m: &UiMessage, size: u32, lparam: LPARAM) {
     if !(m.show && m.target != 0 && target_pid == m.owner && foreground_belongs_to(m.owner, GetForegroundWindow())) {
         return;
     }
-    let x = (lparam.0 as u16) as i16 as i32;
+    let x = (lparam.0 as u16) as i16 as i32 - margin;
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let width = rc.right - rc.left - 2 * margin;
+    let height = rc.bottom - rc.top - 2 * margin;
+    if x < 0 || y < 0 || x >= width || y >= height {
+        return;
+    }
     let selected = if uses_grid(m) {
-        let mut rc = RECT::default();
-        let _ = GetClientRect(hwnd, &mut rc);
         let hdc = GetDC(Some(hwnd));
-        let row = grid_row(m, rc.right - rc.left, &t, hdc);
+        let grid = grid_layout(m, width, &t, hdc);
         ReleaseDC(Some(hwnd), hdc);
-        candidate_cells(m, rc.right - rc.left, t.pad, row, t.small_row)
+        grid.cells
             .iter()
             .find(|cell| cell.contains(x, y))
             .map(|cell| cell.id)
     } else {
-        hit_candidate(m, y, t.pad, t.row, t.small_row)
+        hit_candidate(m, y, t.window_pad, t.row, t.small_row)
     };
     if let Some(id) = selected {
         let _ = PostMessageW(
@@ -1208,7 +1542,7 @@ mod tests {
     }
 
     #[test]
-    fn vertical_replacement_title_precedes_candidates() {
+    fn vertical_candidates_start_at_first_row() {
         let m = UiMessage {
             title: "修改「機場」 · Tab 切換詞長".into(),
             candidates: vec![UiCandidate {
@@ -1220,10 +1554,8 @@ mod tests {
         };
         let rows = lines(&m);
         assert_eq!(rows.len(), 2);
-        assert_eq!(String::from_utf16(&rows[0].0).unwrap(), m.title);
-        assert_eq!(rows[0].1, Row::Small);
-        assert_eq!(String::from_utf16(&rows[1].0).unwrap(), "機場");
-        assert_eq!(rows[1].1, Row::Candidate { highlighted: true, prefix: "1. ".encode_utf16().collect() });
+        assert_eq!(String::from_utf16(&rows[0].0).unwrap(), "機場");
+        assert_eq!(rows[0].1, Row::Candidate { highlighted: true, index: 0, prefix: "1".encode_utf16().collect() });
     }
 
     #[test]
@@ -1241,12 +1573,13 @@ mod tests {
             lines(m).iter().filter(|(_, row)| matches!(row, Row::Candidate { highlighted: true, .. })).count()
         };
         assert_eq!(selected(&m), 1);
-        assert_eq!(String::from_utf16(&lines(&m).last().unwrap().0).unwrap(), "1 / 3　空白鍵翻頁");
-        assert_eq!(String::from_utf16(&page_line(&UiMessage { pages: 1, ..m.clone() }, "方向鍵移動")).unwrap(), "1 / 1");
+        assert_eq!(String::from_utf16(&lines(&m).last().unwrap().0).unwrap(), "1/3 頁　　空白鍵翻頁");
+        let single = UiMessage { pages: 1, ..m.clone() };
+        assert_eq!(String::from_utf16(&page_line(&single)).unwrap(), "1/1 頁");
         m.highlight = -1; // 組字區的字不在這一頁
         assert_eq!(selected(&m), 0);
         m.auto_listed = false;
-        assert_eq!(String::from_utf16(&lines(&m).last().unwrap().0).unwrap(), "1 / 3　← → 翻頁");
+        assert_eq!(String::from_utf16(&lines(&m).last().unwrap().0).unwrap(), "1/3 頁　　← → 翻頁");
     }
 
     #[test]
@@ -1265,17 +1598,18 @@ mod tests {
         };
         // 提示優先：提示一列（一般字級），標題這次不畫，補全提示照常。
         let rows = lines(&m);
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert_eq!(String::from_utf16(&rows[0].0).unwrap(), m.notice);
         assert_eq!(rows[0].1, Row::Notice);
         assert_eq!(String::from_utf16(&rows[1].0).unwrap(), "補全");
         assert_eq!(rows[1].1, Row::Suggestion, "補全提示跟候選同字級（#118）");
         assert_eq!(accept_key(&m), "Tab");
         assert_eq!(accept_key(&UiMessage { suggestion_right: true, ..m.clone() }), "→");
-        assert_eq!(rows[2].1, Row::Candidate { highlighted: true, prefix: "1. ".encode_utf16().collect() });
-        // 收起提示後標題回來。
+        assert_eq!(rows[2].1, Row::Candidate { highlighted: true, index: 0, prefix: "1".encode_utf16().collect() });
+        // 收起提示後補全提示直接接候選。
         let rows = lines(&without_notice(m.clone()));
-        assert_eq!(String::from_utf16(&rows[1].0).unwrap(), m.title);
+        assert_eq!(rows.len(), 3);
+        assert!(matches!(rows[1].1, Row::Candidate { .. }));
         // 到時收起：還有候選就照常顯示，只有提示就隱藏。
         let after = without_notice(m.clone());
         assert!(after.show && after.notice.is_empty() && after.candidates.len() == 1);
@@ -1303,7 +1637,7 @@ mod tests {
     }
 
     #[test]
-    fn near_reading_note_follows_the_candidate() {
+    fn near_reading_note_is_separate_from_the_candidate() {
         let plain = UiCandidate {
             id: 0,
             text: "吃".into(),
@@ -1315,60 +1649,30 @@ mod tests {
             note: "近音 ㄔ".into(),
             ..Default::default()
         };
-        assert_eq!(candidate_line(&plain), "吃");
+        assert_eq!(visible_note(&plain), None);
         // 舊 DLL 沒送鍵標時第 10 項畫 0（按 0 選），不是「10」（#112）。
-        assert_eq!(candidate_prefix(9, &near), "0. ");
-        assert_eq!(candidate_line(&near), "痴　〔近音 ㄔ〕");
+        assert_eq!(candidate_prefix(9, &near), "0");
+        assert_eq!(visible_note(&near), Some("相近音"));
     }
 
     #[test]
-    fn grid_note_goes_under_the_candidate() {
+    fn grid_note_is_separate_from_the_candidate() {
         let near = UiCandidate { id: 3, text: "拼".into(), note: "近音 ㄆㄧㄣˊ".into(), ..Default::default() };
-        let grid = UiMessage::default();
-        let (prefix, label, note) = grid_texts(&grid, 2, &near);
-        assert_eq!(String::from_utf16(&prefix).unwrap(), "3. ", "鍵標另佔一欄（#458）");
+        let (prefix, label, note) = grid_texts(2, &near);
+        assert_eq!(String::from_utf16(&prefix).unwrap(), "3", "鍵標另佔一欄（#458）");
         assert_eq!(String::from_utf16(&label).unwrap(), "拼", "格子第一行只有候選，不含附註");
-        assert_eq!(note, Some("近音 ㄆㄧㄣˊ"));
+        assert_eq!(note, Some("相近音"));
         let plain = UiCandidate { id: 0, text: "品".into(), ..Default::default() };
-        assert_eq!(grid_texts(&grid, 0, &plain).2, None);
-        let emoji = UiMessage { kind: "emoji".into(), ..Default::default() };
-        let (prefix, label, _) = grid_texts(&emoji, 2, &near);
-        assert!(prefix.is_empty());
-        assert_eq!(String::from_utf16(&label).unwrap(), "3. 拼", "Emoji 整格一起畫");
+        assert_eq!(grid_texts(0, &plain).2, None);
     }
 
     #[test]
-    fn long_notes_break_between_syllables() {
-        let words = [("近音", 26), ("ㄓㄨˇ", 30), ("ㄕˋ", 20)];
-        assert_eq!(break_note(&words, 4, 200), "近音 ㄓㄨˇ ㄕˋ");
-        // 放不下時在空白處換行，聲調不會跟音節分開。
-        assert_eq!(break_note(&words, 4, 64), "近音 ㄓㄨˇ\r\nㄕˋ");
-        assert_eq!(break_note(&words, 4, 30), "近音\r\nㄓㄨˇ\r\nㄕˋ");
-        assert_eq!(break_note(&[("我的詞彙", 52)], 4, 30), "我的詞彙", "單一詞比格子寬交給 GDI 斷字");
-        assert_eq!(break_note(&[], 4, 30), "");
-    }
-
-    #[test]
-    fn a_note_does_not_widen_every_grid_cell() {
-        // #230：多排 2×5，一個近音附註以前讓 5 欄都撐到含附註的整行寬（截圖約 1165 px）。
-        let (pad, row) = (8, 28);
-        let labels = [40, 40, 40, 40, 40];
-        let plain = grid_cell_width(&labels, &[], pad, row);
-        assert_eq!(plain, row * 3, "短候選維持最小格寬");
-        // 附註比候選寬：只在上限內算進去，長附註在格子裡折行。
-        assert_eq!(grid_cell_width(&labels, &[400], pad, row), row * NOTE_CAP_ROWS);
-        assert!(grid_cell_width(&labels, &[70], pad, row) <= row * NOTE_CAP_ROWS);
-        // 候選本身不設上限：顏文字、英文補字照舊依最寬的候選。
-        assert_eq!(grid_cell_width(&[300, 40], &[400], pad, row), 300 + pad * 2);
-        assert_eq!(grid_cell_width(&[], &[], pad, row), row * 3);
-    }
-
     #[test]
     fn candidate_prefix_uses_the_engine_key() {
         let keyed = UiCandidate { id: 4, text: "式".into(), key: Some("q".into()), ..Default::default() };
-        assert_eq!(candidate_prefix(4, &keyed), "q. ");
+        assert_eq!(candidate_prefix(4, &keyed), "q");
         let semicolon = UiCandidate { id: 9, text: "示".into(), key: Some(";".into()), ..Default::default() };
-        assert_eq!(candidate_prefix(9, &semicolon), ";. ");
+        assert_eq!(candidate_prefix(9, &semicolon), ";");
         let completion = UiCandidate { id: 0, text: "hello".into(), key: Some(String::new()), ..Default::default() };
         assert_eq!(candidate_prefix(0, &completion), "", "英文補字、大易按空白之前不畫鍵標，也不補位置數字");
         let space = UiCandidate { id: 0, text: "日".into(), key: Some("␣".into()), ..Default::default() };
@@ -1392,10 +1696,10 @@ mod tests {
             let hdc = GetDC(None);
             for (dpi, size) in [(96, 18), (120, 24), (144, 32)] {
                 let t = theme(dpi, size);
-                let column = measure(hdc, t.font, &"w. ".encode_utf16().collect::<Vec<_>>());
-                let offsets = |m: &UiMessage| vertical_lines(m, &t, hdc).map(|(_, _, x)| x).collect::<Vec<_>>();
-                assert_eq!(offsets(&narrow), [column; 3], "同一頁有鍵標時，沒有鍵標的也對齊");
-                assert_eq!(offsets(&message("", "")), [0; 3], "整頁都沒有鍵標（英文補字）就不縮排");
+                let column = prefix_width(hdc, &t, &"w".encode_utf16().collect::<Vec<_>>());
+                let offsets = |m: &UiMessage| vertical_lines(m, &t, hdc).filter(|(_, row, _)| matches!(row, Row::Candidate { .. })).map(|(_, _, x)| x).collect::<Vec<_>>();
+                assert_eq!(offsets(&narrow), [column + t.candidate_pad_x; 3], "同一頁有鍵標時，沒有鍵標的也對齊");
+                assert_eq!(offsets(&message("", "")), [t.candidate_pad_x; 3], "沒有鍵標時只保留候選字內距");
                 assert_eq!(window_size(&narrow, &t, hdc, 4000), window_size(&wide, &t, hdc, 4000), "{dpi} DPI, {size}px");
             }
             ReleaseDC(None, hdc);
@@ -1422,11 +1726,11 @@ mod tests {
                 let t = theme(dpi, size);
                 let wide = |s: &str| s.encode_utf16().collect::<Vec<_>>();
                 let letters = message("qwerasdf", "");
-                assert_eq!(grid_key_width(&letters, &t, hdc), measure(hdc, t.font, &wide("w. ")));
+                assert_eq!(grid_key_width(&letters, &t, hdc), prefix_width(hdc, &t, &wide("w")));
                 assert_eq!(window_size(&letters, &t, hdc, 4000), window_size(&message("fdsarewq", ""), &t, hdc, 4000));
                 let digits = message("12345678", "");
-                assert_eq!(grid_key_width(&digits, &t, hdc), measure(hdc, t.font, &wide("1. ")));
-                assert_eq!(grid_key_width(&message("qw", "emoji"), &t, hdc), 0);
+                assert_eq!(grid_key_width(&digits, &t, hdc), prefix_width(hdc, &t, &wide("1")));
+                assert_eq!(grid_key_width(&message("qw", "emoji"), &t, hdc), grid_key_width(&message("qw", ""), &t, hdc));
             }
             ReleaseDC(None, hdc);
         }
@@ -1455,9 +1759,13 @@ mod tests {
         let mut bits = std::ptr::null_mut();
         let bitmap = CreateDIBSection(Some(hdc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
         let old = SelectObject(hdc, HGDIOBJ(bitmap.0));
-        paint_message(hdc, RECT { left: 0, top: 0, right: width, bottom: height }, Some(m), &t);
+        let selection = paint_message(hdc, RECT { left: 0, top: 0, right: width, bottom: height }, Some(m), &t);
         let _ = windows::Win32::Graphics::Gdi::GdiFlush();
-        let pixels = std::slice::from_raw_parts(bits as *const u32, (width * height) as usize).iter().map(|p| p & 0xff_ffff).collect();
+        let buf = std::slice::from_raw_parts_mut(bits as *mut u32, (width * height) as usize);
+        if let Some(rect) = selection {
+            t.selection_corners.apply(buf, width as usize, rect);
+        }
+        let pixels = buf.iter().map(|p| p & 0xff_ffff).collect();
         SelectObject(hdc, old);
         let _ = DeleteObject(HGDIOBJ(bitmap.0));
         let _ = DeleteDC(hdc);
@@ -1485,20 +1793,21 @@ mod tests {
             for (dpi, size) in [(96, 18), (120, 24), (144, 32)] {
                 let (pad, first, colors, space, digit) = {
                     let (t, hdc) = (theme(dpi, size), GetDC(None));
-                    let widths = [vec![SPACE_KEY, b'.' as u16, b' ' as u16], "0. ".encode_utf16().collect()].map(|p| prefix_width(hdc, t.font, &p));
+                    let widths = [vec![SPACE_KEY], vec![b'0' as u16]].map(|p| prefix_width(hdc, &t, &p));
                     ReleaseDC(None, hdc);
-                    (t.pad, t.row, t.colors, widths[0], widths[1])
+                    (t.window_pad, t.row, t.colors, widths[0], widths[1])
                 };
                 assert_eq!(space, digit, "「␣」跟數字一樣寬");
                 for columns in [0, 2] {
                     for highlight in [-1, 0] {
                         let (width, pixels) = rendered(&message(["␣", "'"], columns, highlight), dpi, size);
                         let (background, ink) = match highlight {
-                            0 => (rgb(colors.selection), rgb(colors.selected_text)),
-                            _ => (rgb(colors.background), rgb(colors.text)),
+                            0 => (rgb(colors.selection), rgb(colors.key_color(true))),
+                            _ => (rgb(colors.background), rgb(colors.key_color(false))),
                         };
                         // 第一個候選的鍵標欄裡，整筆都是文字色的橫線就是「␣」的底。
-                        let left = if columns > 1 { 2 * pad } else { 1 + pad };
+                        let t = theme(dpi, size);
+                        let left = pad + t.selection_pad_x + t.key_pad_x;
                         let run = (pad..pad + first)
                             .map(|y| (left..left + space).filter(|x| pixels[(y * width + x) as usize] == ink).count())
                             .max();
@@ -1524,10 +1833,10 @@ mod tests {
         }
         assert_eq!((scaled(18, 96, 24), scaled(18, 96, 32), scaled(18, 144, 32)), (24, 32, 48));
         let t = theme(96, 32);
-        assert_eq!((t.pad, t.row, t.small_row, t.glyph_gap, t.small_glyph_gap), (14, 50, 36, 11, 7));
+        assert_eq!((t.window_pad, t.row, t.small_row), (7, 51, 36));
         drop(t);
         let standard = theme(144, STANDARD_FONT_SIZE);
-        assert_eq!((standard.row, standard.glyph_gap, standard.small_glyph_gap), (42, 6, 4), "標準的置中空隙跟以前一樣");
+        assert_eq!(standard.row, 42);
         drop(standard);
         let m = UiMessage {
             show: true,
@@ -1554,17 +1863,17 @@ mod tests {
                 assert!(w > last.0 && h > last.1, "{size}: {w}x{h} 要比 {last:?} 大");
                 last = (w, h);
                 // 直排：每一列的命中範圍就是畫的那一列。
-                let first = t.pad + header_height(&m, t.small_row);
+                let first = t.window_pad + header_height(&m, t.small_row);
                 for i in 0..10 {
                     let middle = first + t.row * i + t.row / 2;
-                    assert_eq!(hit_candidate(&m, middle, t.pad, t.row, t.small_row), Some(i as i64));
+                    assert_eq!(hit_candidate(&m, middle, t.window_pad, t.row, t.small_row), Some(i as i64));
                 }
                 // 多排：格子高度容得下候選與折行的附註，格子之間不重疊。
                 let grid = UiMessage { columns: 5, ..m.clone() };
                 let (gw, gh) = window_size(&grid, &t, hdc, 4000);
-                let row = grid_row(&grid, gw, &t, hdc);
-                assert!(row >= t.row && gh >= 2 * row + t.pad * 2, "{size}: 多排 {gw}x{gh}，列高 {row}");
-                let cells = candidate_cells(&grid, gw, t.pad, row, t.small_row);
+                let cells = grid_layout(&grid, gw, &t, hdc).cells;
+                let row = cells[0].height;
+                assert!(row >= t.row && gh >= 2 * row + 2 * t.window_pad, "{size}: 多排 {gw}x{gh}，列高 {row}");
                 for (i, a) in cells.iter().enumerate() {
                     assert!(a.left + a.width <= gw && a.top + a.height <= gh, "{size}: 格子在視窗內");
                     for b in &cells[i + 1..] {
@@ -1776,7 +2085,7 @@ mod tests {
             let hwnd = create(instance, class, None).expect("建立測試候選窗");
             // 繪製路徑（WM_PRINTCLIENT 同 WM_PAINT）建立主題與彩色 Emoji 的 render target。
             let hdc = GetDC(Some(hwnd));
-            draw(hwnd, hdc);
+            draw(hwnd, Some(hdc));
             ReleaseDC(Some(hwnd), hdc);
             assert!(theme_cached());
             // 0c-ui 結束（WM_CLOSE → DestroyWindow）與 DLL 的 service 結束都走這裡。

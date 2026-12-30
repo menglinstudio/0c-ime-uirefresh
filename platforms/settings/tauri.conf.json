@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [],
     "security": {
-      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'sha256-iAGIZ2xU8tbmsTX6aVyErAahXRuh1mb0u3OJRgcG6XY=' https://font.emtech.cc/css/GenKiGothicTW/400 https://font.emtech.cc/css/GenKiGothicTW/500 https://font.emtech.cc/css/GenKiGothicTW/700; img-src 'self' data:; font-src https://font.emtech.cc/file/_generated/103-GenKiGothicTW-400/ https://font.emtech.cc/file/_generated/103-GenKiGothicTW-500/ https://font.emtech.cc/file/_generated/103-GenKiGothicTW-700/; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {

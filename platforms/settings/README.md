@@ -1,6 +1,8 @@
 # 設定程式（Tauri）
 
-獨立的設定程式（#47）：Rust 外殼＋系統 WebView，畫面是純 HTML／CSS／JS，沒有 npm、沒有打包器。設定邏輯與更新驗證都在 Go；這個程式只呼叫 `0c-update` 的 JSON 契約（[JSON 契約實作](../../cmd/0c-update/contract.go)），沒有網路、登入或機密。
+獨立的設定程式（#47）：Rust 外殼＋系統 WebView，畫面載入本機 HTML／CSS／JS。設定邏輯與更新驗證都在 Go；這個程式只呼叫 `0c-update` 的 JSON 契約（[JSON 契約實作](../../cmd/0c-update/contract.go)），畫面另從 emfont 載入源起黑體 TW（GenKiGothicTW），離線時使用系統字型。
+
+側邊欄搜尋框使用 React 與 Liquid Glass。修改搜尋框元件時，在 `sidebar/` 執行 `npm ci`、`npm run build`，一併更新 `ui/sidebar-search.js` 與 `ui/sidebar-search.css`。一般 Tauri 打包直接使用這兩個檔案。
 
 ## 兩套輸入法（#433）
 
@@ -40,7 +42,7 @@
 | `test/` | `smoke.sh`（容器 Xvfb 冒煙測試）、`vocab.sh`（我的詞彙）、`models.sh`（模型）、`styles.sh`（輸入習慣）、`scroll.sh`（背景更新保留捲動位置，#268）、`personal.sh`（清除學習紀錄，#301）、`update-mode.sh`（更新頁的更新方式下拉選單，#340）、`update-notes.sh`（更新頁的「新版內容」，#410）、`help.sh`（選項提示與「說明」連結，#362）、`search.sh`（設定搜尋，#363）、`zigen.sh`（靈犀字根，#433）、`input-methods.sh`（加入輸入法）與 `tables.sh`（移除與匯入碼表，#463，都由 `zigen.sh` 載入）、`fake-update.py`（測試用的 0c-update 替身，只模擬 vocab、api、models、input-methods 與 tables）、`*_test.js`（`node --test`，不碰畫面的判斷）、`scroll_position_test.py`、`item_help_page_test.py`、`search_page_test.py`、`update_notes_page_test.py`（Playwright 在 Chromium 與 WebKit 跑真的頁面，各缺一個就跳過） |
 | `build.rs`、`capabilities/main.json` | 只有 `build.rs` 列出的指令能被前端呼叫，capability 只授權這些指令與事件監聽 |
 | `tauri.linux.conf.json` | Linux 的 identifier 改為 `com.biggo.zc.settings`：外掛用它組 D-Bus 服務名，而服務名的每一段不能以數字開頭，`com.biggo.0c.settings` 會讓程式一啟動就 panic。macOS 與 Windows 維持 `com.biggo.0c.settings` |
-| `tauri.conf.json` | CSP：`default-src 'none'; script-src 'self'; style-src 'self'`；不載入任何遠端內容 |
+| `tauri.conf.json` | CSP：`default-src 'none'; script-src 'self'; style-src 'self'`；外連樣式與字型限定 emfont 的源起黑體 TW（400、500、700） |
 
 ## 輸入習慣（#225）
 

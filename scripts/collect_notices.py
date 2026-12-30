@@ -108,6 +108,12 @@ def collect(platform, neural=None, go="go", cargo=None):
     if platform == "windows-amd64":
         parts = go_sections(go, "windows", [*packages, "./cmd/0c-updatew"])
         parts += rust_sections(cargo, ROOT / "platforms/windows")
+        fonts = ROOT / "platforms/windows/ui/fonts"
+        for family, filename in (
+            ("Google Sans Medium", "GoogleSans-OFL.txt"),
+            ("Noto Sans CJK TC Medium", "NotoSansCJKtc-OFL.txt"),
+        ):
+            parts.append(section(family, [(fonts / filename).read_text(encoding="utf-8")]))
     elif platform in ("macos-arm64", "macos-amd64"):
         parts = go_sections(go, "darwin", packages, platform.removeprefix("macos-"))
     else:

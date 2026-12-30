@@ -205,7 +205,11 @@ pub const WM_SELECT_CANDIDATE: u32 = 0x8000 + 55;
 /// 提示優先（同 Linux 外殼）：有提示時取代標題，下一個快照沒有提示（或提示到時收起）標題就回來。
 /// 讀音提示只在沒有候選時出現（核心開候選時不送）。
 pub fn header_lines(m: &UiMessage) -> Vec<&str> {
-    let title = if m.notice.is_empty() { m.title.as_str() } else { "" };
+    let title = if !m.notice.is_empty() || replacement_title(m) {
+        ""
+    } else {
+        &m.title
+    };
     [m.notice.as_str(), m.reading.as_str(), m.suggestion.as_str(), title]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -226,11 +230,25 @@ pub fn large_heading(m: &UiMessage, heading: &str) -> bool {
         || !m.suggestion.is_empty() && heading == m.suggestion
 }
 
-/// 候選之前所有列的總高度（提示、讀音提示與補全提示每列 notice_row，標題 small_row）。
+fn replacement_title(m: &UiMessage) -> bool {
+    m.title.starts_with("修改「") && m.title.rsplit_once('」').is_some_and(|(_, tail)| {
+        matches!(tail, "" | " · Tab 切換詞長" | " · Tab 展開多排")
+    })
+}
+
+/// 量測、繪製與滑鼠命中共用標題高度。
+pub fn heading_height(m: &UiMessage, heading: &str, small_row: i32) -> i32 {
+    if large_heading(m, heading) {
+        notice_row(small_row)
+    } else {
+        small_row
+    }
+}
+
 pub fn header_height(m: &UiMessage, small_row: i32) -> i32 {
     header_lines(m)
         .iter()
-        .map(|h| if large_heading(m, h) { notice_row(small_row) } else { small_row })
+        .map(|h| heading_height(m, h, small_row))
         .sum()
 }
 
@@ -262,19 +280,19 @@ pub fn candidate_cells(
     m: &UiMessage,
     width: i32,
     pad: i32,
+    column_gap: i32,
     row: i32,
     small_row: i32,
 ) -> Vec<CandidateCell> {
     let columns = m.columns.clamp(1, 10);
-    let gap = if columns > 1 { pad / 2 } else { 0 };
-    let cell_width = ((width - 2 * pad - gap * (columns as i32 - 1)) / columns as i32).max(1);
+    let cell_width = ((width - 2 * pad - column_gap * (columns as i32 - 1)) / columns as i32).max(1);
     let top = pad + header_height(m, small_row);
     m.candidates
         .iter()
         .enumerate()
         .map(|(index, candidate)| CandidateCell {
             id: candidate.id,
-            left: pad + (index % columns) as i32 * (cell_width + gap),
+            left: pad + (index % columns) as i32 * (cell_width + column_gap),
             top: top + (index / columns) as i32 * row,
             width: cell_width,
             height: row,
@@ -307,7 +325,7 @@ mod tests {
             candidates: (0..10).map(|id| UiCandidate { id, text: "字".into(), ..Default::default() }).collect(),
             ..Default::default()
         };
-        let cells = candidate_cells(&message, 1000, 8, 40, 20);
+        let cells = candidate_cells(&message, 1000, 8, 4, 40, 20);
         assert_eq!(cells.len(), 10);
         assert!(cells.iter().all(|c| c.top == cells[0].top));
         assert!(cells.windows(2).all(|c| c[0].left < c[1].left));
@@ -328,7 +346,7 @@ mod tests {
             ..Default::default()
         };
         for scale in [1, 2, 3, 4] {
-            let cells = candidate_cells(&message, 600 * scale, 8 * scale, 40 * scale, 20 * scale);
+            let cells = candidate_cells(&message, 600 * scale, 8 * scale, 4 * scale, 40 * scale, 20 * scale);
             assert_eq!(cells[5].left, cells[0].left);
             assert_eq!(cells[5].top, cells[0].top + 40 * scale);
             for cell in &cells {
@@ -441,7 +459,7 @@ mod tests {
         assert_eq!(header_height(&m, 20), 28);
         assert_eq!(hit_candidate(&m, 35, 8, 28, 20), None);
         assert_eq!(hit_candidate(&m, 36, 8, 28, 20), Some(5));
-        let cells = candidate_cells(&m, 300, 8, 28, 20);
+        let cells = candidate_cells(&m, 300, 8, 4, 28, 20);
         assert_eq!(cells[0].top, 36);
         // 補全提示照常在提示之後，也是一般字級（#118）；提示收起後標題回來。
         let with_hint = UiMessage { suggestion: "補全".into(), ..m.clone() };
@@ -476,7 +494,7 @@ mod tests {
                 ],
                 ..Default::default()
             };
-            let first = if suggestion.is_empty() { 28 } else { 56 }; // 補全提示一般字級一列 28（#118）
+            let first = if suggestion.is_empty() { 8 } else { 36 }; // 補全提示一般字級一列 28（#118）
             for y in 0..first {
                 assert_eq!(hit_candidate(&m, y, 8, 28, 20), None);
             }
