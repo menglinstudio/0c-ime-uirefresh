@@ -22,7 +22,7 @@ type Timing = Setting & {
 type Choice = Setting & { label: string; options: { value: string; label: string }[] }
 
 // 沿用畫布，儲存中先顯示剛選的值，完成後以設定檔回傳的值為準。
-const fields = new Map<string, { host: HTMLDivElement; root: Root; pending?: string }>()
+const fields = new Map<string, { host: HTMLDivElement; root: Root; pending?: string; choice?: Choice }>()
 
 function fieldFor({ key, title, disabled }: Setting) {
   if (!fields.has(key)) {
@@ -37,20 +37,29 @@ function fieldFor({ key, title, disabled }: Setting) {
 }
 
 function tabs(props: Choice) {
-  const { key, label, options, value, disabled, commit } = props
   const field = fieldFor(props)
+  field.host.className = props.key === 'toggle-key' ? 'shift-tabs' : 'shift-tabs mode-tabs'
+  // 設定頁先組好整張卡片才插入文件，等掛載後再讓 GlassLens 量測選項。
+  field.choice = props
+  return field.host
+}
+
+function renderTabs(props: Choice) {
+  const { key, label, options, value, disabled, commit } = props
+  const field = fields.get(key)!
   const { host, root } = field
-  host.className = 'shift-tabs'
   flushSync(() => root.render(
     <GlassTabs
       aria-label={label}
+      surface="frosted"
       size="lg"
+      className={key === 'toggle-key' ? '' : 'w-full [&_[role=radio]]:flex-1'}
       options={options.map(({ value, label }) => ({
-        value, label: label.replace(/\s*Shift/g, ' ⇧').trim(), 'aria-label': label,
+        value, label: key === 'toggle-key' ? label.replace(/\s*Shift/g, ' ⇧').trim() : label, 'aria-label': label,
       }))}
       value={field.pending ?? value}
       onValueChange={(next) => {
-        if (disabled || next === value) return
+        if (disabled || next === (field.pending ?? value)) return
         field.pending = next
         queueMicrotask(() => commit(next))
       }}
@@ -61,7 +70,6 @@ function tabs(props: Choice) {
     button.dataset.focus = option === (field.pending ?? value) ? key : key + ':' + option
     button.disabled = disabled
   })
-  return host
 }
 
 function slider(props: Timing) {
@@ -125,12 +133,16 @@ function slider(props: Timing) {
   return { host, input, current }
 }
 
-function releaseUnused() {
+function finishRender() {
   for (const [key, field] of fields) {
-    if (field.host.isConnected) continue
-    field.root.unmount()
-    fields.delete(key)
+    if (!field.host.isConnected) {
+      field.root.unmount()
+      fields.delete(key)
+    } else if (field.choice) {
+      renderTabs(field.choice)
+      field.choice = undefined
+    }
   }
 }
 
-export const shiftControls = { tabs, slider, releaseUnused }
+export const shiftControls = { tabs, slider, finishRender }

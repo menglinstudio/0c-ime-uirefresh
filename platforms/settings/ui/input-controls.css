@@ -6,7 +6,7 @@
 .input-page .lead { font-size: 14px; margin: 4px 0 16px; }
 .input-page .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; }
 .input-page .label { overflow-wrap: anywhere; }
-.input-page .desc { margin-top: 4px; }
+.input-page .desc { margin-top: 4px; color: var(--neutral-500); }
 .input-page .row .badge { white-space: normal; font-size: 12px; }
 .input-page .setting-select {
   font: inherit; font-size: 14px; color: var(--text); background: var(--panel);
@@ -34,14 +34,16 @@
   .segments input:checked + span { outline: 1px solid Highlight; }
 }
 .input-page .tap-row { grid-template-columns: 1fr; position: relative; }
-.tap-row > :first-child { padding-right: 160px; }
+.tap-row:has(.tap-readout:not([hidden])) > :first-child { padding-right: 160px; }
 .tap-readout {
   position: absolute; right: var(--card-inset); top: var(--card-inset); display: flex; align-items: center; gap: 12px;
   color: var(--heading); font-size: 18px; font-variant-numeric: tabular-nums;
 }
 .tap-readout .link { font-size: 14px; }
-.tap-default { font-size: 14px; color: var(--muted); }
+.tap-readout[hidden] { display: none; }
 .shift-tabs { display: flex; max-width: 100%; }
+.mode-tabs, .shortcut-select { width: 256px; max-width: 100%; min-width: 0; }
+.shortcut-select button { font-weight: 400; }
 .shift-tabs [role="radio"]:not([aria-checked="true"]):not(:hover) { color: var(--muted); }
 .shift-tabs[inert], .tap-scale [inert] { opacity: .55; }
 .tap-scale { --container-md: 100%; width: 100%; min-width: 0; padding-inline: 12px; }
@@ -83,8 +85,8 @@
 .candidate-example span:first-child { border-radius: 4px; background: var(--accent-soft); color: var(--heading); }
 .candidate-example small { color: var(--muted); margin-right: 8px; font-size: 14px; }
 @container (max-width: 612px) {
-  .input-page .row:has(.segments, .setting-select, .shift-tabs) { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .input-page .row:has(.segments, .setting-select, .shift-tabs, .shortcut-select) { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .input-page .segments span { padding-inline: 8px; }
-  .tap-row > :first-child { padding-right: 0; }
+  .tap-row:has(.tap-readout:not([hidden])) > :first-child { padding-right: 0; }
   .tap-readout { position: static; justify-content: flex-end; }
 }

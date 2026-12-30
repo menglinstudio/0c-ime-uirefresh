@@ -3,7 +3,7 @@
   'use strict';
 
   window.ZcInputControls = function ({ h, labels, candidates, resume, glass }) {
-    const segmented = new Set(['mode-memory', 'start-mode', 'selection', 'candidate-cursor',
+    const segmented = new Set(['selection', 'candidate-cursor',
       'candidate-layout', 'candidate-size', 'style-page-size', 'dayi-keys']);
     const dropdown = new Set(['keyboard-layout', 'selection-keys', 'shift-symbol-halfwidth', 'cjk-latin-space']);
     const label = (item, value) => item.value_labels?.[value] || labels[value] || value;
@@ -73,11 +73,11 @@
       const name = toggle && toggle.value !== 'both' ? label(toggle, toggle.value) : 'Shift';
       const test = item.disabled ? null : trial(name, attrs.disabled);
       const output = h('span', { class: 'tap-value' });
-      const defaultLabel = h('span', { class: 'tap-default' }, '預設');
       const reset = h('button', {
         type: 'button', class: 'link', disabled: attrs.disabled, 'data-focus': 'tap-reset',
         onclick: () => choose(item.default),
       }, '恢復預設');
+      const readout = h('div', { class: 'tap-readout' }, reset, output);
       const { host, input, current } = glass.slider({
         key: item.key, value: shown, disabled: attrs.disabled, title: attrs.title,
         min: Number(values[0]), max: Number(values[values.length - 1]), step, display, commit, resume,
@@ -94,14 +94,14 @@
         const text = label(item, value);
         input.setAttribute('aria-valuetext', text);
         output.textContent = text;
-        defaultLabel.hidden = value !== item.default;
-        reset.hidden = value === item.default || !values.includes(item.default) || !!item.disabled;
+        readout.hidden = value === item.default;
+        reset.hidden = !values.includes(item.default) || !!item.disabled;
         ticks.forEach((tick, i) => tick.classList.toggle('current', value === values[i]));
         test?.show(Number(value));
       }
       display(current);
       return h('div', { class: 'tap-control' },
-        h('div', { class: 'tap-readout' }, reset, defaultLabel, output),
+        readout,
         h('div', { class: 'tap-scale' }, host, h('div', { class: 'tap-ticks' }, ...ticks)),
         test?.node);
     }
@@ -110,11 +110,15 @@
       const { key, values = [] } = item;
       const group = { 'aria-labelledby': 'label-' + key, disabled, title: copy };
       const attrs = { ...group, name: key, 'data-focus': key };
-      if (key === 'toggle-key') {
-        return glass.tabs({
-          key, label: item.label || '中英切換鍵', value: shown, disabled, title: copy, commit,
-          options: values.map((value) => ({ value, label: label(item, value) })),
-        });
+      if (['toggle-key', 'start-mode', 'mode-memory', 'style-shift-letter', 'style-caps-letter'].includes(key)) {
+        const options = values.map((value) => ({ value, label: label(item, value) }));
+        const props = { key, label: item.label || key, value: shown, disabled, title: copy, options };
+        if (key === 'style-shift-letter' || key === 'style-caps-letter') {
+          return window.ZcStyleSelect.mount({ ...props, onValueChange: (value) => {
+            if (!disabled && value !== shown) commit(value);
+          } });
+        }
+        return glass.tabs({ ...props, commit });
       }
       // 只有等距且遞增的數值才用滑桿。新舊契約的其他選項照原樣列出。
       if (key === 'shift-tap-ms' && values.includes(shown)) {

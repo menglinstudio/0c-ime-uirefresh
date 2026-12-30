@@ -223,6 +223,19 @@
     try {
       const [status, settings] = await Promise.all([invoke('get_status'), invoke('get_settings')]);
       state.status = status;
+      // 讓選項、搜尋結果與輸入習慣預覽共用同一份文案。
+      const memory = settings.items?.find((item) => item.key === 'mode-memory');
+      if (memory) {
+        const start = settings.items.find((item) => item.key === 'start-mode');
+        const initial = start?.effective || start?.value;
+        const mode = start?.value_labels?.[initial] || (initial === 'english' ? '英文' : '注音');
+        const native = memory.value_labels?.native;
+        memory.value_labels = {
+          ...memory.value_labels,
+          native: native && !native.startsWith('每次回到') ? native : '切回' + mode,
+          shared: '不自動切換',
+        };
+      }
       state.settings = settings;
       state.error = null;
       applyProduct(settings.product || status.product || window.ZC_PRODUCT);
@@ -236,7 +249,8 @@
     // 下拉選單展開、拖動時限或試按期間，背景更新不要換掉正在操作的節點。
     if (!find.open && page === 'styles' && !state.profileBusy) {
       refreshStyles();
-    } else if (!find.open && document.querySelector('.input-page:not([hidden]) .holding, .input-page:not([hidden]) select:focus')) {
+    } else if (!find.open && (document.querySelector('.input-page:not([hidden]) .holding, .input-page:not([hidden]) select:focus') ||
+      (page === 'mode' && window.ZcStyleSelect.deferUntilClosed(resumeInput)))) {
       inputRefreshPending = true;
     } else render();
     loadNotes(false);
@@ -516,12 +530,13 @@
   const LOCKED_TITLE = '修改時會自動複製成你自己的輸入習慣';
 
   let inputRefreshPending = false;
+  function resumeInput() {
+    if (inputRefreshPending) setTimeout(() => { if (inputRefreshPending) render(); });
+  }
   const inputControls = window.ZcInputControls({
     glass: window.ZcShiftControls,
     h, labels: VALUE, candidates: () => product.candidates,
-    resume: () => {
-      if (inputRefreshPending) setTimeout(() => { if (inputRefreshPending) render(); });
-    },
+    resume: resumeInput,
   });
 
   function control(item, locked) {
@@ -599,9 +614,10 @@
     const node = row(
       h('div', {}, h('div', { class: 'label', id: 'label-' + item.key }, name),
         description || help ? h('div', { class: 'desc' }, description || '', helpLink(help, item.label || item.key, item.key)) : null,
-        hint, causeLink(item)),
+        causeLink(item)),
       input);
     if (input.classList.contains('tap-control')) node.classList.add('tap-row');
+    if (hint) node.append(hint);
     const preview = inputControls.preview(item, state.settings.items);
     if (preview) node.append(preview);
     // 「說明」連結不在 Tab 順序裡（每頁十幾項，逐項多一站太慢）；鍵盤在這一項上按 F1 開同一個網址。
@@ -1370,7 +1386,7 @@
     window.ZcStyleSelect.releaseUnused();
     window.ZcOverviewButtons.releaseUnused();
     window.ZcSettingsSwitches.releaseUnused();
-    window.ZcShiftControls.releaseUnused();
+    window.ZcShiftControls.finishRender();
     document.getElementById('page-search').hidden = !found;
     main.classList.toggle('searching', !!found);
     if (found) renderResults(found);
