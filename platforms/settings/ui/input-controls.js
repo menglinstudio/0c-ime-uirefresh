@@ -2,8 +2,8 @@
 (function () {
   'use strict';
 
-  window.ZcInputControls = function ({ h, labels, candidates, resume }) {
-    const segmented = new Set(['toggle-key', 'mode-memory', 'start-mode', 'selection', 'candidate-cursor',
+  window.ZcInputControls = function ({ h, labels, candidates, resume, glass }) {
+    const segmented = new Set(['mode-memory', 'start-mode', 'selection', 'candidate-cursor',
       'candidate-layout', 'candidate-size', 'style-page-size', 'dayi-keys']);
     const dropdown = new Set(['keyboard-layout', 'selection-keys', 'shift-symbol-halfwidth', 'cjk-latin-space']);
     const label = (item, value) => item.value_labels?.[value] || labels[value] || value;
@@ -68,7 +68,7 @@
       return { node, show };
     }
 
-    function timing(item, shown, attrs, commit, toggle) {
+    function timing(item, shown, attrs, commit, toggle, step) {
       const values = item.values;
       const name = toggle && toggle.value !== 'both' ? label(toggle, toggle.value) : 'Shift';
       const test = item.disabled ? null : trial(name, attrs.disabled);
@@ -78,40 +78,31 @@
         type: 'button', class: 'link', disabled: attrs.disabled, 'data-focus': 'tap-reset',
         onclick: () => choose(item.default),
       }, '恢復預設');
-      const range = h('input', {
-        ...attrs, type: 'range', min: values[0], max: values[values.length - 1], step: Number(values[1]) - Number(values[0]),
-        value: shown, 'aria-describedby': 'tap-guidance',
-        oninput: display, onchange: () => { if (range.value !== shown) commit(range.value); },
-        onpointerdown: () => range.classList.add('holding'),
-        onpointerup: release, onpointercancel: release, onblur: release,
+      const { host, input, current } = glass.slider({
+        key: item.key, value: shown, disabled: attrs.disabled, title: attrs.title,
+        min: Number(values[0]), max: Number(values[values.length - 1]), step, display, commit, resume,
       });
-      function release() {
-        range.classList.remove('holding');
-        resume();
-      }
       function choose(value) {
-        range.focus();
+        input.focus();
         if (value !== shown) commit(value);
       }
       const ticks = values.map((value) => h('button', {
         type: 'button', tabindex: '-1', disabled: attrs.disabled, 'aria-label': label(item, value),
         onclick: () => choose(value),
       }, String(Number(value) / 1000)));
-      function display() {
-        const value = range.value;
+      function display(value) {
         const text = label(item, value);
-        range.setAttribute('aria-valuetext', text);
+        input.setAttribute('aria-valuetext', text);
         output.textContent = text;
         defaultLabel.hidden = value !== item.default;
         reset.hidden = value === item.default || !values.includes(item.default) || !!item.disabled;
         ticks.forEach((tick, i) => tick.classList.toggle('current', value === values[i]));
         test?.show(Number(value));
       }
-      display();
+      display(current);
       return h('div', { class: 'tap-control' },
         h('div', { class: 'tap-readout' }, reset, defaultLabel, output),
-        h('div', { class: 'tap-scale' }, range, h('div', { class: 'tap-ticks' }, ...ticks)),
-        h('div', { id: 'tap-guidance' }, h('span', {}, '← 常誤切就調短'), h('span', {}, '常切不過去就調長 →')),
+        h('div', { class: 'tap-scale' }, host, h('div', { class: 'tap-ticks' }, ...ticks)),
         test?.node);
     }
 
@@ -119,11 +110,17 @@
       const { key, values = [] } = item;
       const group = { 'aria-labelledby': 'label-' + key, disabled, title: copy };
       const attrs = { ...group, name: key, 'data-focus': key };
+      if (key === 'toggle-key') {
+        return glass.tabs({
+          key, label: item.label || '中英切換鍵', value: shown, disabled, title: copy, commit,
+          options: values.map((value) => ({ value, label: label(item, value) })),
+        });
+      }
       // 只有等距且遞增的數值才用滑桿。新舊契約的其他選項照原樣列出。
       if (key === 'shift-tap-ms' && values.includes(shown)) {
         const step = Number(values[1]) - Number(values[0]);
         if (Number.isInteger(step) && step > 0 && values.every((v, i) => v === String(Number(values[0]) + i * step))) {
-          return timing(item, shown, attrs, commit, items.find((other) => other.key === 'toggle-key'));
+          return timing(item, shown, attrs, commit, items.find((other) => other.key === 'toggle-key'), step);
         }
       }
       if (dropdown.has(key) || (key.startsWith('style-') && !segmented.has(key))) {

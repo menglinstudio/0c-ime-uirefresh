@@ -1373,7 +1373,10 @@ window.ZcVocab = function (ctx) {
   const MASK = '••••••••••••';
   const masked = (token) => (token ? token.slice(0, 3) + MASK : '');
 
-  function drawAI() { keepFocus(el.ai, drawAINow); }
+  function drawAI() {
+    keepFocus(el.ai, drawAINow);
+    if (!v.ai.open || !v.ai.view) window.ZcSettingsSwitches.releaseUnused();
+  }
   function drawAINow() {
     if (!el.ai) return;
     clear(el.ai);
@@ -1389,8 +1392,10 @@ window.ZcVocab = function (ctx) {
     const enabled = !!view.enabled;
     body.append(h('div', { class: 'row' },
       h('div', {}, h('div', { class: 'label', id: 'label-vai' }, '讓 AI 幫你加詞'), h('div', { class: 'desc' }, 'AI 助手讀得到你加的詞。')),
-      h('button', { type: 'button', class: 'switch', role: 'switch', 'data-k': 'ai-switch', 'aria-checked': String(enabled), 'aria-labelledby': 'label-vai',
-        disabled: !!ai.busy, onclick: () => apiCall(enabled ? 'disable' : 'enable') })));
+      window.ZcSettingsSwitches.mount({
+        key: 'ai-switch', labelId: 'label-vai', focusAttr: 'k', checked: enabled, disabled: !!ai.busy,
+        onChange: (next) => apiCall(next ? 'enable' : 'disable'),
+      })));
     if (!enabled) return;
 
     const port = (view.addr || '').split(':').pop();

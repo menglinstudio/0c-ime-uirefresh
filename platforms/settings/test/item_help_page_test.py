@@ -169,7 +169,7 @@ class ItemHelpTests:
         self.assertTrue(self.page.get_by_role("slider").is_disabled())
         self.assertEqual(self.page.get_by_role("slider").input_value(), "500")
         self.assertFalse(self.page.locator(".trial-key").is_visible())
-        self.assertTrue(self.page.get_by_text("不用 Shift 切換時不作用").is_visible())
+        self.assertFalse(self.page.get_by_text("不用 Shift 切換時不作用").is_visible())
         tap.update(disabled=False)
         settings["file"]["read_only"] = True
         self.open("mode", settings)

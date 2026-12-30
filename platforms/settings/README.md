@@ -2,7 +2,7 @@
 
 獨立的設定程式（#47）：Rust 外殼＋系統 WebView，畫面載入本機 HTML／CSS／JS。設定邏輯與更新驗證都在 Go；這個程式只呼叫 `0c-update` 的 JSON 契約（[JSON 契約實作](../../cmd/0c-update/contract.go)），畫面另從 emfont 載入源起黑體 TW（GenKiGothicTW），離線時使用系統字型。
 
-側邊欄搜尋框使用 React 與 Liquid Glass。修改搜尋框元件時，在 `sidebar/` 執行 `npm ci`、`npm run build`，一併更新 `ui/sidebar-search.js` 與 `ui/sidebar-search.css`。一般 Tauri 打包直接使用這兩個檔案。
+側邊欄搜尋框與各頁的開關使用 React 與 Liquid Glass。修改這些元件時，在 `sidebar/` 執行 `npm ci`、`npm run build`，一併更新 `ui/sidebar-search.js` 與 `ui/sidebar-search.css`。一般 Tauri 打包直接使用這兩個檔案。
 
 ## 兩套輸入法（#433）
 

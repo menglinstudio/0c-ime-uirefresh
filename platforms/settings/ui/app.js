@@ -207,6 +207,18 @@
   }
 
   // ---- 資料 ----
+  // 只比較輸入習慣與導覽列會用到的資料，忽略執行時間等狀態變化。
+  function styleSnapshot() {
+    const settings = state.settings;
+    return JSON.stringify([state.error, product, vocabEnabled(), feature('profiles'), feature('models'),
+      settings?.profiles, settings?.file?.read_only, settings?.items]);
+  }
+
+  function refreshStyles() {
+    if (page !== 'styles' || find.open || styleSnapshot() === renderedStyles) return;
+    if (!window.ZcStyleSelect.deferUntilClosed(refreshStyles)) render();
+  }
+
   async function refresh() {
     try {
       const [status, settings] = await Promise.all([invoke('get_status'), invoke('get_settings')]);
@@ -222,7 +234,9 @@
     if (vocabEnabled() && page === 'overview') await vocab.refreshOverview();
     if (page === 'models') await models.refresh();
     // 下拉選單展開、拖動時限或試按期間，背景更新不要換掉正在操作的節點。
-    if (!find.open && document.querySelector('.input-page:not([hidden]) .holding, .input-page:not([hidden]) select:focus')) {
+    if (!find.open && page === 'styles' && !state.profileBusy) {
+      refreshStyles();
+    } else if (!find.open && document.querySelector('.input-page:not([hidden]) .holding, .input-page:not([hidden]) select:focus')) {
       inputRefreshPending = true;
     } else render();
     loadNotes(false);
@@ -394,18 +408,26 @@
 
   // ---- 頁面 ----
   // 資料還沒到、或讀取失敗時的畫面；回傳 true 表示這一頁沒有資料可畫。
-  function problem(root) {
+  function overviewButton(attrs, label) {
+    return window.ZcOverviewButtons.mount(attrs, label);
+  }
+
+  function nativeButton(attrs, label) {
+    return h('button', attrs, label);
+  }
+
+  function problem(root, button = nativeButton) {
     if (state.error) {
       root.append(
         h('div', { class: 'notice error' }, h('p', {}, '無法讀取' + product.name + '的狀態：' + state.error)),
-        h('button', { type: 'button', class: 'secondary', onclick: refresh }, '重試'));
+        button({ type: 'button', class: 'secondary', onclick: refresh }, '重試'));
     }
     if (state.status && state.settings) return false;
     if (!state.error) root.append(h('p', { class: 'lead' }, '讀取中…'));
     return true;
   }
 
-  function fileNotices(settings) {
+  function fileNotices(settings, button = nativeButton) {
     const out = [];
     if (!settings) return out;
     const file = settings.file;
@@ -415,10 +437,10 @@
         state.repairAsk
           ? [h('p', {}, '修復會把原檔改名保留（settings.json.corrupt-…），再從預設值重新開始' + (product.personal ? '；你的個人詞庫不受影響。' : '。')),
             h('div', { class: 'actions' },
-              h('button', { type: 'button', class: 'primary', onclick: repair }, '確認修復'),
-              h('button', { type: 'button', class: 'secondary', onclick: () => { state.repairAsk = false; render(); } }, '取消'))]
+              button({ type: 'button', class: 'primary', onclick: repair }, '確認修復'),
+              button({ type: 'button', class: 'secondary', onclick: () => { state.repairAsk = false; render(); } }, '取消'))]
           : h('div', { class: 'actions' },
-            h('button', { type: 'button', class: 'primary', 'data-focus': 'repair', onclick: () => { state.repairAsk = true; render(); } }, '修復設定檔'))));
+            button({ type: 'button', class: 'primary', 'data-focus': 'repair', onclick: () => { state.repairAsk = true; render(); } }, '修復設定檔'))));
     }
     if (file.read_only) {
       out.push(h('div', { class: 'notice' }, h('p', {}, readOnlyText())));
@@ -430,13 +452,12 @@
     const importing = !state.error && inputMethods.importPage();
     if (importing) { root.append(...importing); return; }
     root.append(h('h1', {}, '總覽'));
-    if (problem(root)) return;
+    if (problem(root, overviewButton)) return;
     const status = state.status;
     const settings = state.settings;
     // 版本、是否仍在跑舊版的判斷在 engine-state.js：核心更新後以引擎指標為準，不只看外殼的收據。
     const engine = window.ZcEngineState(status, state.info?.platform);
-    root.append(h('p', { class: 'lead' }, '已安裝版本 ' + (engine.expected || '（尚無版本收據）')));
-    root.append(...fileNotices(settings));
+    root.append(...fileNotices(settings, overviewButton));
     // 靈犀字根裝好之後的第一件事是加入要用的輸入法，所以排在狀態前面（#433）。
     if (feature('input_methods')) root.append(...inputMethods.section(), h('h2', {}, '狀態'));
     if (settings.pending_restart) {
@@ -445,7 +466,7 @@
       const target = pending ? pageOfKey(pending.key) : 'mode';
       root.append(h('div', { class: 'notice' },
         h('p', {}, '有設定已儲存、尚未套用；完成組字後，輸入法重新啟動時會生效。'),
-        h('div', { class: 'actions' }, h('button', { type: 'button', class: 'secondary', onclick: () => show(target) }, '查看「' + pageTitle(target) + '」'))));
+        h('div', { class: 'actions' }, overviewButton({ type: 'button', class: 'secondary', onclick: () => show(target) }, '查看「' + pageTitle(target) + '」'))));
     }
     const runtime = status.runtime || {};
     const deferredInstall = engine.pendingDetail === '登出再登入時自動完成安裝';
@@ -466,12 +487,13 @@
         h('p', {}, engine.relogin ? '請先儲存工作，登出再登入，讓所有應用程式載入新版輸入法。' : '請先完成組字，等待輸入引擎重新啟動以載入新版。')));
     }
     const rows = [
+      row(labelBlock('已安裝版本'), h('div', { class: 'value' }, engine.expected || '（尚無版本收據）')),
       row(labelBlock('目前執行的輸入引擎'), h('div', { class: 'value' }, (ENGINE[runtime.state] || '未知') + (runtime.version ? '（' + runtime.version + '）' : ''))),
     ];
     if (runtime.state === 'running' && feature('models') !== false) {
       rows.push(
         row(labelBlock('神經選字'), h('div', { class: 'value' }, modelLabel(runtime.selection_state, '統計引擎') + (MODEL_REASON[runtime.selection_reason] || ''), ' ',
-          h('button', { type: 'button', class: 'secondary', 'data-focus': 'models-card', onclick: () => show('models') }, '查看'))),
+          overviewButton({ type: 'button', class: 'secondary', 'data-focus': 'models-card', onclick: () => show('models') }, '查看'))),
         row(labelBlock('補標點（Beta）'), h('div', { class: 'value' }, modelLabel(runtime.punctuation_state, '原文提交') + (MODEL_REASON[runtime.punctuation_reason] || ''))));
     }
     const managed = packageManaged();
@@ -479,14 +501,14 @@
     rows.push(
       row(labelBlock('更新'), h('div', { class: 'value' },
         h('span', { class: summary.tone === 'ok' ? 'status-ok' : summary.tone === 'warn' ? 'status-warn' : 'muted' }, summary.text), ' ',
-        h('button', { type: 'button', class: 'secondary', onclick: () => show('update') }, '查看'))),
+        overviewButton({ type: 'button', class: 'secondary', 'aria-label': '查看更新', onclick: () => show('update') }, '查看'))),
       row(labelBlock('更新方式'), h('div', { class: 'value' }, managed ? '系統套件管理員' : updateMode().label)));
     root.append(h('div', { class: 'card' }, ...rows));
     if (vocabEnabled()) {
       const text = vocab.overviewText();
       root.append(h('div', { class: 'card vocab-card' }, row(
         labelBlock('我的詞彙', text || '讀取中…'),
-        h('button', { type: 'button', class: 'secondary', 'data-focus': 'vocab-card', onclick: () => show('vocab') }, text && text.startsWith('把') ? '開始加詞' : '管理'))));
+        overviewButton({ type: 'button', class: 'secondary', 'data-focus': 'vocab-card', onclick: () => show('vocab') }, text && text.startsWith('把') ? '開始加詞' : '管理'))));
     }
   }
 
@@ -495,6 +517,7 @@
 
   let inputRefreshPending = false;
   const inputControls = window.ZcInputControls({
+    glass: window.ZcShiftControls,
     h, labels: VALUE, candidates: () => product.candidates,
     resume: () => {
       if (inputRefreshPending) setTimeout(() => { if (inputRefreshPending) render(); });
@@ -509,23 +532,14 @@
     // 被內建風格鎖住（#275）：標著由哪個風格決定，但按得到；按了直接複製成自訂並改這一項（#318）。
     const ask = view.copyToChange ? (value) => copyAndChange(item.key, value) : null;
     const disabled = view.disabled && !ask;
-    const labelId = 'label-' + item.key;
-    if (values.length === 2 && values.includes('off')) {
+    if (view.toggle) {
       const on = values.find((v) => v !== 'off');
-      const checked = view.checked;
-      if (page === 'mode') {
-        return window.ZcModeSwitches.mount({
-          key: item.key, checked, disabled, title: ask ? LOCKED_TITLE : '',
-          onChange: (next) => {
-            const value = next ? on : 'off';
-            return ask ? ask(value) : change(item.key, value);
-          },
-        });
-      }
-      return h('button', {
-        type: 'button', class: ask ? 'switch locked' : 'switch', role: 'switch', 'aria-checked': String(checked), 'aria-labelledby': labelId,
-        title: ask ? LOCKED_TITLE : null, 'data-focus': item.key, disabled,
-        onclick: () => (ask ? ask(checked ? 'off' : on) : change(item.key, checked ? 'off' : on)),
+      return window.ZcSettingsSwitches.mount({
+        key: item.key, checked: view.checked, disabled, title: ask ? LOCKED_TITLE : '',
+        onChange: (next) => {
+          const value = next ? on : 'off';
+          return ask ? ask(value) : change(item.key, value);
+        },
       });
     }
     // 選項也畫實際使用的值：不用 Shift 時開始模式固定為注音（#184，item.effective），設定檔裡的英文保留到改回 Shift。
@@ -574,13 +588,13 @@
   function itemRow(item, locked) {
     const name = h('span', {}, item.label || item.key);
     if (item.locked) name.append(h('span', { class: 'badge muted-badge', title: LOCKED_TITLE }, profileLockLabel()));
-    if (item.disabled && item.disabled_reason) name.append(h('span', { class: 'badge muted-badge' }, item.disabled_reason));
+    if (item.disabled && item.disabled_reason && item.key !== 'shift-tap-ms') name.append(h('span', { class: 'badge muted-badge' }, item.disabled_reason));
     else if (item.pending) name.append(h('span', { class: 'badge' }, '已儲存，尚未套用'));
     const view = window.ZcInputStylesLogic.controlState(item, false);
     const hint = hintLine(item, view.toggle ? (view.checked ? (item.values || []).find((v) => v !== 'off') : 'off') : view.value);
     const help = window.ZcItemHelp.url(item);
     const input = control(item, locked);
-    if (hint) (input.querySelector('button[role="switch"]') || input).setAttribute('aria-describedby', hint.id);
+    if (hint) (input.querySelector('[role="switch"], [role="radiogroup"], input[type="range"]') || input).setAttribute('aria-describedby', hint.id);
     const description = input.classList.contains('tap-control') ? '在時限內放開 Shift，就會立刻切換。' : item.description;
     const node = row(
       h('div', {}, h('div', { class: 'label', id: 'label-' + item.key }, name),
@@ -705,7 +719,7 @@
       const profiles = settings.profiles;
       const active = profiles?.items?.find((profile) => profile.id === profiles.active);
       header.append(h('button', { type: 'button', class: 'secondary small', 'data-focus': 'style-settings',
-        title: '選用風格／複製成自訂', onclick: () => show('styles') }, '輸入習慣　', active?.name || '選用風格', ' ›'));
+        title: '輸入風格／複製成自訂', onclick: () => show('styles') }, '輸入習慣　', active?.name || '輸入風格', ' ›'));
       root.append(h('p', { class: 'lead' }, SAVE_NOTE + '修改風格指定的項目時，會先複製成自訂習慣。'));
     } else root.append(h('p', { class: 'lead' }, product.leads[name] + SAVE_NOTE));
     root.append(...fileNotices(settings));
@@ -738,10 +752,9 @@
       const fuzzyRow = row(
         h('div', {}, h('div', { class: 'label', id: 'label-fuzzy' }, label),
           h('div', { class: 'desc' }, FUZZY_DESCRIPTION, helpLink(fuzzyHelp, '模糊音', 'fuzzy'))),
-        h('button', {
-          type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(enabled), 'aria-labelledby': 'label-fuzzy',
-          'data-focus': 'fuzzy', disabled: locked || fuzzy.some((item) => state.busy.has(item.key)),
-          onclick: () => changePairs(fuzzy.map((item) => [item.key, enabled ? 'off' : 'select'])),
+        window.ZcSettingsSwitches.mount({
+          key: 'fuzzy', checked: enabled, disabled: locked || fuzzy.some((item) => state.busy.has(item.key)),
+          onChange: (next) => changePairs(fuzzy.map((item) => [item.key, next ? 'select' : 'off'])),
         }));
       if (fuzzyHelp) fuzzyRow.addEventListener('keydown', (event) => { if (event.key === 'F1') { event.preventDefault(); openHelp(fuzzyHelp); } });
       root.append(h('div', { class: 'card' }, fuzzyRow));
@@ -1311,6 +1324,7 @@
   // 更新頁每秒重畫（pollUpdate）；「更新方式」下拉選單（#340）有焦點時重畫會換掉正在打開的選單，所以先不畫，
   // 離開選單（blur）時補畫。改方式時（modeBusy）照常畫。
   let renderLater = false;
+  let renderedStyles = null;
   const holdingUpdateMode = () => page === 'update' && !state.modeBusy && document.activeElement?.dataset?.focus === 'update-mode';
   // 滑鼠或空白鍵按著時重畫會換掉那個按鈕，放開就不算點到；一樣先不畫，放開後補畫。
   let pressed = false;
@@ -1352,7 +1366,11 @@
         if (heading) { heading.tabIndex = -1; heading.dataset.focus = 'heading'; }
       }
     }
-    window.ZcModeSwitches.releaseUnused();
+    renderedStyles = !found && page === 'styles' ? styleSnapshot() : null;
+    window.ZcStyleSelect.releaseUnused();
+    window.ZcOverviewButtons.releaseUnused();
+    window.ZcSettingsSwitches.releaseUnused();
+    window.ZcShiftControls.releaseUnused();
     document.getElementById('page-search').hidden = !found;
     main.classList.toggle('searching', !!found);
     if (found) renderResults(found);
@@ -1449,6 +1467,7 @@
       helpLink: () => pageHelpLink('vocab', '我的詞彙'),
     });
     styles = window.ZcInputStyles({
+      styleChoice: window.ZcStyleSelect.mount,
       h, render, settings: () => state.settings, showKeyboard: () => show('keyboard'), helpLink: () => pageHelpLink('styles', '輸入習慣'),
       valueLabel: (item, value) => window.ZcInputStylesLogic.valueLabel(item, value, VALUE),
       mutate: async (action, id, name) => {
@@ -1467,7 +1486,7 @@
       visible: () => page === 'models' && !document.hidden,
     });
     inputMethods = window.ZcInputMethods({
-      h, row, invoke, toast, errorText, isMac, render,
+      h, row, invoke, toast, errorText, isMac, render, overviewButton,
       platform: () => state.info?.platform || '', hasTables: () => feature('tables'), visible: () => page === 'overview' && !find.open,
     });
     trackPress();

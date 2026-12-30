@@ -1,9 +1,12 @@
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { createInputController } from '@ui-sdk/react/input'
-import { GlassBadge } from './components/liquid-glass/glass-badge'
+import { GlassLayer } from './components/liquid-glass/glass-layer'
 import { GlassInput } from './components/liquid-glass/glass-input'
-import { modeSwitches } from './mode-switches'
+import { styleSelect } from './style-select'
+import { overviewButtons } from './overview-buttons'
+import { settingsSwitches } from './mode-switches'
+import { shiftControls } from './shift-controls'
 
 const field = createInputController()
 const root = createRoot(document.getElementById('sidebar-search')!)
@@ -17,16 +20,11 @@ function SearchIcon() {
   )
 }
 
-// 原版徽章即使速度為零仍會重複畫字。讓靜態文字決定寬度，玻璃鋪滿底層。
+// 快捷鍵文字決定徽章寬度，GlassLayer 提供 hybrid 表面。
 function SearchShortcut({ mac }: { mac: boolean }) {
   return (
-    <kbd id="search-key" className="search-key" aria-hidden="true">
-      <GlassBadge
-        speed={0}
-        tint={1}
-        dotColor="transparent"
-        className="absolute inset-0 -z-10 w-full! bg-neutral-200"
-      >{''}</GlassBadge>
+    <kbd id="search-key" data-glass-host="" className="search-key rounded-full bg-neutral-300" aria-hidden="true">
+      <GlassLayer surface="hybrid" swell={false} pull={false} />
       {mac ? '⌘F' : 'Ctrl F'}
     </kbd>
   )
@@ -36,6 +34,7 @@ function SearchShortcut({ mac }: { mac: boolean }) {
 function renderSearch(mac: boolean) {
   flushSync(() => root.render(
     <GlassInput
+      surface="frosted"
       id="search-input"
       controller={field}
       type="search"
@@ -57,7 +56,10 @@ function renderSearch(mac: boolean) {
   ))
 }
 
-window.ZcModeSwitches = modeSwitches
+window.ZcStyleSelect = styleSelect
+window.ZcOverviewButtons = overviewButtons
+window.ZcSettingsSwitches = settingsSwitches
+window.ZcShiftControls = shiftControls
 window.ZcSidebarSearch = {
   render: renderSearch,
   setValue: (value: string) => field.setValue(value),

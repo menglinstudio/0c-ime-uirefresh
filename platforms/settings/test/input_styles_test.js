@@ -78,6 +78,7 @@ test('差異摘要只比較風格實際管理的設定，不混入鍵盤排列�
 function node(tag, attrs = {}, ...children) {
   return { tag, attrs, children: children.flat().filter((x) => x != null && x !== false),
     append(...kids) { this.children.push(...kids); },
+    replaceChildren(...kids) { this.children = kids; },
     get disabled() { return !!this.attrs.disabled; }, set disabled(value) { this.attrs.disabled = value; } };
 }
 function walk(tree) { return [tree, ...(tree.children || []).flatMap((x) => typeof x === 'object' ? walk(x) : [])]; }
@@ -95,6 +96,7 @@ function harness(overrides = {}) {
   let root;
   const render = () => { root = node('section'); view.render(root); };
   const view = window.ZcInputStyles({ h: node, settings: () => settings, render, valueLabel: (_, v) => v, showKeyboard: () => {},
+    styleChoice: (props) => node('select', props),
     mutate: overrides.mutate || (async (action, id, name) => {
       calls.push({ action, id, name });
       if (action === 'select') profiles.active = id;
@@ -104,7 +106,7 @@ function harness(overrides = {}) {
   return { calls, profiles, settings, render,
     root: () => root,
     find: (focus) => walk(root).find((n) => n.attrs['data-focus'] === focus),
-    choose(id) { this.find('style-choice').attrs.onchange({ target: { value: id } }); },
+    choose(id) { walk(root).find((n) => n.tag === 'select').attrs.onValueChange(id); },
     click(focus) { const n = this.find(focus); assert.ok(n, focus); assert.equal(n.disabled, false, focus + '可操作'); return n.attrs.onclick(); },
     name(value) { this.find('style-name').attrs.oninput({ target: { value } }); } };
 }

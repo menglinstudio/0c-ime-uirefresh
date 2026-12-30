@@ -52,7 +52,7 @@
 
   window.ZcInputStylesLogic = { controlState, copyTarget, differences, validName, valueLabel };
 
-  window.ZcInputStyles = function ({ h, settings, render, mutate, valueLabel, showKeyboard, helpLink }) {
+  window.ZcInputStyles = function ({ h, settings, render, mutate, valueLabel, showKeyboard, helpLink, styleChoice }) {
     let selected = null;
     let editing = null;
     let draft = '';
@@ -99,26 +99,37 @@
         return;
       }
       const list = profiles.items || [];
-      const active = list.find((p) => p.id === profiles.active);
       if (!list.some((p) => p.id === selected)) { selected = profiles.active; editing = null; }
       const target = list.find((p) => p.id === selected);
       const readOnly = !!s.file?.read_only;
-      root.append(h('div', { class: 'notice info' },
-        h('p', {}, '目前選用：', h('strong', {}, active?.name || profiles.active)),
-        profiles.pending ? h('p', { role: 'status' }, '完成目前輸入後套用',
-          profiles.running && profiles.running !== profiles.active
-            ? '；目前仍使用「' + (list.find((p) => p.id === profiles.running)?.name || profiles.running) + '」。' : '。') : null));
+      if (profiles.pending) root.append(h('p', { class: 'notice info', role: 'status' }, '完成目前輸入後套用',
+        profiles.running && profiles.running !== profiles.active
+          ? '；目前仍使用「' + (list.find((p) => p.id === profiles.running)?.name || profiles.running) + '」。' : '。'));
       if (readOnly) root.append(h('p', { class: 'notice', role: 'status' }, '設定檔目前無法寫入，請到「問題排解」查看原因。'));
+      const details = h('div', {});
+      const options = [true, false].flatMap((builtin) => list
+        .filter((p) => !!p.builtin === builtin)
+        .map((p) => ({ value: p.id, label: p.name, group: builtin ? undefined : '我的自訂習慣' })));
+      root.append(h('div', { class: 'card style-card' }, styleChoice({
+        options, value: target?.id ?? null, disabled: busy,
+        onValueChange: (id) => {
+          if (id === selected) return;
+          selected = id;
+          editing = null;
+          error = '';
+          // 收合動畫還需要原本的按鈕，只換掉下方預覽與編輯表單。
+          details.replaceChildren();
+          previewChoice(details, s, list.find((p) => p.id === id));
+        },
+      })), details);
+      previewChoice(details, s, target);
+    }
+
+    function previewChoice(root, s, target) {
       if (error) root.append(h('p', { class: 'notice', role: 'alert' }, error));
-      const chooser = h('select', { id: 'style-choice', class: 'style-select', 'data-focus': 'style-choice', disabled: busy,
-        onchange: (event) => { selected = event.target.value; editing = null; error = ''; render(); } });
-      for (const builtin of [true, false]) {
-        const entries = list.filter((p) => !!p.builtin === builtin);
-        if (entries.length) chooser.append(h('optgroup', { label: builtin ? '內建習慣' : '我的自訂習慣' },
-          ...entries.map((p) => h('option', { value: p.id, selected: p.id === selected }, p.name))));
-      }
-      root.append(h('div', { class: 'card style-card' }, h('label', { for: 'style-choice', class: 'label' }, '選用風格'), chooser));
       if (!target) return;
+      const profiles = s.profiles;
+      const readOnly = !!s.file?.read_only;
       const unavailable = target.available === false;
       const locked = readOnly || unavailable;
       const diff = differences(target, s.items);

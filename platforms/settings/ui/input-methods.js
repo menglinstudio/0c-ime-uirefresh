@@ -313,7 +313,8 @@
 
     // ---- 畫面 ----
     function button(text, cls, focus, onclick, attrs) {
-      return h('button', { type: 'button', class: cls, 'data-focus': focus, disabled: !!st.busy, onclick, ...attrs }, text);
+      const props = { type: 'button', class: cls, 'data-focus': focus, disabled: !!st.busy, onclick, ...attrs };
+      return st.importing ? h('button', props, text) : ctx.overviewButton(props, text);
     }
 
     // 說明下面的一行：還有一步要做，或 macOS 先說好系統會問。
