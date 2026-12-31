@@ -191,6 +191,7 @@ bool zc_accept_repair(zc_session *s);
 bool zc_undo_repair(zc_session *s);
 void zc_forget_repair(zc_session *s);
 bool zc_ms_raw(char key);
+const char *zc_style_punct(const zc_options *o, char key);
 bool zc_change_segmentation(zc_session *s);
 bool zc_lock_word(zc_session *s, size_t at, size_t length, const char *word, zc_source source);
 void zc_cut_tail(zc_session *s, size_t start);

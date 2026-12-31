@@ -44,6 +44,19 @@ bool zc_ms_raw(char key) {
     return key && strchr("\\'\"<>?",key)!=NULL;
 }
 
+// 宿主在空白狀態要攔的鍵，與實際組字時插入的標點共用同一份對應。
+const char *zc_style_punct(const zc_options *o, char key) {
+    if (o->macos_punctuation && o->kind==ZC_KIND_ZHUYIN && o->style.punctuation==ZC_PUNCT_DEFAULT) {
+        switch (key) {
+        case '"': return "〝";
+        case '|': return "｜";
+        case '+': return "＋";
+        case '_': return "＿";
+        }
+    }
+    return zc_punct(o->layout,key);
+}
+
 zc_idle_keys zc_style_keys(const zc_options *o) {
     zc_options root;
     if (o->kind!=ZC_KIND_ZHUYIN) {
@@ -56,7 +69,7 @@ zc_idle_keys zc_style_keys(const zc_options *o) {
     size_t n=0,w=0;
     for (char k='!'; k<='~'; ++k) {
         bool phonetic=zc_phonetic_key(o->layout,k);
-        bool punct=zc_punct(o->layout,k)!=NULL;
+        bool punct=zc_style_punct(o,k)!=NULL;
         bool use=phonetic || punct || k=='`' || (k=='=' && !o->disable_emoji) ||
                  (o->layout>=ZC_PINYIN && !o->table && k>='a' && k<='z');
         // 全形時原本交還宿主的可見鍵也要接收，交由 style_key 轉全形。

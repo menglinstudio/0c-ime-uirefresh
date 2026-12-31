@@ -2428,6 +2428,35 @@ static size_t unit_end(const zc_session *s, size_t pos) {
     return zc_literal_end(s->cells,s->n,pos);
 }
 
+// macOS 注音：第一項是 Shift 輸入的符號，其餘依選字鍵排列。名稱只作附註，不進入組字。
+typedef struct { const char *word, *note; } symbol_choice;
+
+static const symbol_choice *mac_symbol_choices(const char *current) {
+    static const symbol_choice groups[][8]={
+        {{"？","全形問號"},{"/","斜線"},{"／","全形斜線"},{"÷","除號"}},
+        {{"〝","全形西式左雙引號"},{"〞","全形西式右雙引號"},{"\"","西式雙引號"},{"〃","同上符號"},{"々","疊字元號"},{"；","全形分號"}},
+        {{"：","全形冒號"},{"；","全形分號"}},
+        {{"｜","全形豎線"},{"＼","全形反斜線"}},
+        {{"』","右雙引號"},{"」","右引號"},{"】","右方頭括號"},{"〗","右空心方頭括號"},{"〕","右六角括號"},{"］","全形右中括號"},{"｝","全形右大括號"}},
+        {{"『","左雙引號"},{"「","左引號"},{"【","左方頭括號"},{"〖","左空心方頭括號"},{"〔","左六角括號"},{"［","全形左中括號"},{"｛","全形左大括號"}},
+        {{"＋","全形加號"},{"＝","全形等號"},{"×","乘號"},{"÷","除號"}},
+        {{"＿","全形底線"},{"——","破折號"},{"–","連字號"},{"-","連字暨減號"},{"−","減號"}},
+        {{"）","全形右括號"},{"0",NULL}},
+        {{"（","全形左括號"},{"9",NULL}},
+    };
+    for (size_t i=0; i<sizeof(groups)/sizeof(*groups); ++i)
+        if (!strcmp(groups[i][0].word,current)) return groups[i];
+    return NULL;
+}
+
+static bool offer_noted_symbol(zc_session *s, const char *word, const char *note, size_t at, size_t len) {
+    if (!zc_offer(s,text(word),at,len,true)) return false;
+    if (!note) return true;
+    option *item=&s->menu[s->options-1];
+    item->note=copy_word(text(note));
+    return item->note!=NULL;
+}
+
 static bool symbol_menu(zc_session *s, size_t pos, bool full) {
     size_t at=unit_start(s,pos), len=unit_end(s,at)-at;
     if (full && len>2) return true;
@@ -2455,38 +2484,57 @@ static bool symbol_menu(zc_session *s, size_t pos, bool full) {
     if ((s->opt.style.punctuation==ZC_PUNCT_STANDARD || s->opt.style.punctuation==ZC_PUNCT_CHEWING) &&
         (!strcmp(current,"＼") || !strcmp(current,"／")))
         return zc_offer(s,text(!strcmp(current,"＼") ? "／" : "＼"),at,len,true);
+    bool mac=s->opt.macos_punctuation && s->opt.kind==ZC_KIND_ZHUYIN;
+    const symbol_choice *choices=mac ? mac_symbol_choices(current) : NULL;
+    if (choices) {
+        s->menu[0].note=copy_word(text(choices[0].note));
+        if (!s->menu[0].note) return false;
+        for (const symbol_choice *c=choices+1; c->word; ++c)
+            if (!offer_noted_symbol(s,c->word,c->note,at,len)) return false;
+    }
+    // 先列常用選項，再接回原有同組符號，重疊的符號只列一次。
     const char *const *group=zc_symbol_group(current);
-    if (!group) return true;
-    for (; *group; ++group)
-        if (strcmp(*group,current) && !zc_offer(s,text(*group),at,len,true)) return false;
-    // 沿用原本的候選順序與選字鍵，只在既有同組符號後面補選項。
-    if (s->opt.extended_punctuation && s->opt.kind==ZC_KIND_ZHUYIN) {
+    for (; group && *group; ++group) {
+        if (!strcmp(*group,current)) continue;
+        const symbol_choice *c=choices;
+        while (c && c->word && strcmp(c->word,*group)) ++c;
+        if (c && c->word) continue;
+        if (!zc_offer(s,text(*group),at,len,true)) return false;
+    }
+    if (mac || (group && s->opt.extended_punctuation && s->opt.kind==ZC_KIND_ZHUYIN)) {
         static const char *const comma[]={"　","《","〈","＜",NULL};
         static const char *const period[]={"……","　","‧","·","》","〉","＞",NULL};
         const char *const *extra=!strcmp(current,"，") ? comma : !strcmp(current,"。") ? period : NULL;
         for (; extra && *extra; ++extra) {
-            if (!zc_offer(s,text(*extra),at,len,true)) return false;
-            // 空格沒有可見字形，用一般候選的附註欄說明。
-            if (!strcmp(*extra,"　")) {
-                s->menu[s->options-1].note=copy_word(text("全形空格"));
-                if (!s->menu[s->options-1].note) return false;
-            }
+            const char *note=!strcmp(*extra,"　") ? "全形空格" : NULL;
+            if (!offer_noted_symbol(s,*extra,note,at,len)) return false;
         }
     }
     return true;
 }
 
+// Mac 新增的空心方頭括號及雙引號也要跟著另一側換字，沿用原有引號、括號的巢狀規則。
+static int session_bracket(const zc_session *s, const char *word, const char **partner) {
+    if (s->opt.macos_punctuation && s->opt.kind==ZC_KIND_ZHUYIN) {
+        if (!strcmp(word,"〖")) { if (partner) *partner="〗"; return zc_bracket("【",NULL); }
+        if (!strcmp(word,"〗")) { if (partner) *partner="〖"; return zc_bracket("】",NULL); }
+        if (!strcmp(word,"〝")) { if (partner) *partner="〞"; return zc_bracket("『",NULL); }
+        if (!strcmp(word,"〞")) { if (partner) *partner="〝"; return zc_bracket("』",NULL); }
+    }
+    return zc_bracket(word,partner);
+}
+
 static void follow_bracket(zc_session *s, size_t at, const char *word) {
     const char *old_pair=NULL, *new_pair=NULL;
-    int family=zc_bracket(s->cells[at].literal,&old_pair);
-    int replacement=zc_bracket(word,&new_pair);
+    int family=session_bracket(s,s->cells[at].literal,&old_pair);
+    int replacement=session_bracket(s,word,&new_pair);
     // 用原本的族別找配對，但允許同側跨族替換，例如「」換成（）。
     if (!family || !replacement || (family>0)!=(replacement>0) || !strcmp(s->cells[at].literal,word)) return;
     size_t depth=0;
     while (family>0 ? at+1<s->n : at>0) {
         at=family>0 ? at+1 : at-1;
         char *other=s->cells[at].literal;
-        int side=zc_bracket(other,NULL);
+        int side=session_bracket(s,other,NULL);
         if (side==family) ++depth;
         if (side!=-family) continue;
         if (depth) { --depth; continue; }
@@ -3214,7 +3262,8 @@ static void type_mixed(zc_session *s, char k) {
         restore_token_digits(s);
         n=strlen(s->latin);
     }
-    const char *punct=zc_punct(ZC_STANDARD,k);
+    // 英文詞內的加號與豎線沿用混打規則。
+    const char *punct=n && (k=='+' || k=='|') ? NULL : zc_style_punct(&s->opt,k);
     if (punct && !(n && strchr("_^",k))) {
         bool as_typed=n && latin_text(s)==s->latin;
         bool join=n && strchr(":\\'",k) && (as_typed || zc_english_has(english_view(s),s->latin));
@@ -3251,7 +3300,7 @@ static void track_untoned(zc_session *s, size_t n, size_t start, char key) {
 }
 
 static bool restore_english(zc_session *s, size_t n, const char *k) {
-    if (strcmp(k," ") && strcmp(k,"Enter") && (k[1] || !zc_punct(s->opt.layout,*k))) return false;
+    if (strcmp(k," ") && strcmp(k,"Enter") && (k[1] || !zc_style_punct(&s->opt,*k))) return false;
     for (size_t i=0; i<n; ++i) {
         size_t at=s->run_start[i];
         if (at>s->cursor || !zc_custom_english(s->model->custom,s->run_keys+i,false)) continue;
@@ -3704,7 +3753,7 @@ static bool style_key(zc_session *s, const char *k, zc_snapshot *out, bool *used
         return composing(s) ? style_literal(s,word) : append_commit(s,word);
     }
     if (s->full_width && (upper || (*k==' ' ? !composing(s) :
-        !zc_phonetic_key(s->opt.layout,*k) && !zc_punct(s->opt.layout,*k)))) {
+        !zc_phonetic_key(s->opt.layout,*k) && !zc_style_punct(&s->opt,*k)))) {
         const char *wide=wide_text(r,*k,buf);
         const char *const *group=r.punctuation==ZC_PUNCT_MS ? zc_symbol_group(wide) : NULL;
         return composing(s) || (group && group[0] && group[1]) ? style_literal(s,wide) : append_commit(s,wide);
@@ -3754,7 +3803,7 @@ static bool key(zc_session *s, const char *k, zc_snapshot *out) {
     }
     if (s->opt.style.version) {
         if (s->opt.all_symbols_halfwidth && !s->english && !s->full_width && !s->symbol_prefix && !s->options && !k[1]) {
-            const char *p=zc_punct(s->opt.layout,*k);
+            const char *p=zc_style_punct(&s->opt,*k);
             int handled=p ? width_key(s,*k,p,out) : 0;
             if (handled) return handled>0;
         }
@@ -3878,7 +3927,7 @@ static bool key(zc_session *s, const char *k, zc_snapshot *out) {
     // 非 ASCII 按鍵不交給注音或英文拼字，先把游標前的暫存按畫面順序收下。
     if (active && (unsigned char)*k>=128 && zc_print_key(k)) return style_literal(s,k);
     if (printable && !s->english && !s->full_width && (s->opt.all_symbols_halfwidth || s->opt.shift_symbol_halfwidth)) {
-        const char *punct=zc_punct(s->opt.layout,*k);
+        const char *punct=zc_style_punct(&s->opt,*k);
         int handled=punct ? width_key(s,*k,punct,out) : 0;
         if (handled) return handled>0;
     }
@@ -3886,7 +3935,7 @@ static bool key(zc_session *s, const char *k, zc_snapshot *out) {
         size_t n=strlen(s->latin);
         if (!n) restore_pending(s);
         if (printable && !*zc_pending(&s->comp).text && *k!='`' && (active || *k!=' ')) {
-            if (!active && strchr("=+*%$#@|",*k)) return true;
+            if (!active && strchr("=+*%$#@|",*k) && !zc_style_punct(&s->opt,*k)) return true;
             out->handled=true;
             type_mixed(s,*k);
             return true;
@@ -3988,7 +4037,7 @@ static bool key(zc_session *s, const char *k, zc_snapshot *out) {
         }
         size_t start=s->opt.toneless && !*zc_pending(&s->comp).text ? s->cursor : SIZE_MAX;
         // 實體鍵與觸控注音用相同規則切分簡拼；共存模式的實體鍵仍由混打判斷。
-        if (s->opt.toneless && (zc_punct(s->opt.layout,*k) ||
+        if (s->opt.toneless && (zc_style_punct(&s->opt,*k) ||
             (!s->opt.mixed_with_toneless && zc_break_symbol(s,s->comp.base,zc_fixed_symbol(s->opt.layout,*k)))))
             finish_untoned(s);
         zc_step step = zc_press(&s->comp,s->opt.layout,(unsigned char)*k);
@@ -4027,7 +4076,7 @@ static bool key(zc_session *s, const char *k, zc_snapshot *out) {
             if (!repeat) literal(s,k);
             s->tone_done = s->dropped = repeat;
         } else {
-            const char *punct = zc_punct(s->opt.layout,*k);
+            const char *punct = zc_style_punct(&s->opt,*k);
             if (!punct && !active) { out->handled = false; return true; }
             if (!flush_pending(s)) return false;
             if (!insert_text(s,punct ? punct : k)) return false;

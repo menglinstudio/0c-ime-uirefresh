@@ -72,6 +72,7 @@ typedef struct {
     bool candidate_before_cursor;
     unsigned candidate_page_size; // 8、9 或預設 10
     bool extended_punctuation; // 注音在逗號與句號的同組候選後面補上書名號等符號
+    bool macos_punctuation; // macOS 注音的 Shift 標點與同組符號候選
     const zc_punctuator *punct; // 借用至 session 結束，NULL 表示停用補標點
     const zc_rerank_options *rerank; // 借用唯讀設定與字表，NULL 時只用統計解碼
     const zc_auto_policy *auto_policy; // 借用至 session 結束，NULL 使用預設近音門檻
