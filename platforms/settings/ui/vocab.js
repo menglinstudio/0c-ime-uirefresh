@@ -1474,14 +1474,19 @@ window.ZcVocab = function (ctx) {
   }
 
   // ---- 總覽小卡 ----
+  let overviewRequest = 0;
   async function refreshOverview() {
     if (ctx.rootWords) return;
+    const request = ++overviewRequest;
     try {
       const [status, batches] = await Promise.all([req({ op: 'status' }), req({ op: 'batches' })]);
+      if (request !== overviewRequest) return;
       if (!status.ok) { v.overview = null; return; }
       const recent = (batches.batches || []).find((b) => b.source === 'assistant' && b.op === 'add' && !b.undone);
       v.overview = { count: status.count, recent: recent && Date.now() / 1000 - recent.time < 86400 ? recent : null };
-    } catch (_) { v.overview = null; }
+    } catch (_) {
+      if (request === overviewRequest) v.overview = null;
+    }
   }
 
   function overviewText() {

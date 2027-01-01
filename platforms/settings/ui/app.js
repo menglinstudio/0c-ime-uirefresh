@@ -1291,12 +1291,9 @@
     find.hit = entry.kind === 'item' ? { kind: 'item', page: entry.page, key: entry.key, fading: false } : null;
     page = entry.page;
     inputMethods.leave();
-    if (page === 'overview') refreshInputMethods();
-    if (page === 'overview' && vocabEnabled()) vocab.refreshOverview().then(() => { if (page === 'overview') render(); });
-    if (page === 'models') models.refresh().then(() => { if (page === 'models') render(); });
+    refreshPageData();
     const main = mainPane();
-    main.scrollTop = 0;
-    render();
+    render({ resetScroll: true });
     const section = document.getElementById('page-' + page);
     const { row, control } = find.hit ? hitTarget(find.hit) : {};
     if (row) {
@@ -1386,7 +1383,7 @@
     inputSnapshots.set(section, snapshot);
   }
 
-  function render() {
+  function render({ resetScroll = false } = {}) {
     // 名稱輸入仍在組字時保留原欄位；背景 refresh 的結果等 compositionend 再畫。
     if (!find.open && ((page === 'styles' && styles?.composing()) || (page === 'overview' && inputMethods?.composing()))) return;
     // 展開選單時保留觸發按鈕，等收合後再顯示背景輪詢取得的更新狀態。
@@ -1397,21 +1394,25 @@
     const main = document.querySelector('main');
     // 搜尋中（#363）：結果頁蓋在目前的頁面上，頁面本身先不畫；側邊欄沒有「目前頁面」，改標各頁命中的筆數。
     const found = find.open ? window.ZcSearch.search(searchEntries(), find.query, PAGES) : null;
-    const scroll = { top: main.scrollTop, left: main.scrollLeft };
-    const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.focus : null;
+    // 換頁時直接回到頁首，省去讀取舊頁捲動位置觸發的同步排版。
+    const scroll = resetScroll ? { top: 0, left: 0 } : { top: main.scrollTop, left: main.scrollLeft };
+    const focused = resetScroll ? null : document.activeElement?.dataset?.focus;
     const selection = focused === 'style-name' || focused === 'table-url' ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
     const vocabOn = vocabEnabled();
     if (page === 'vocab' && vocabOn === false) { page = 'overview'; vocab.setActive(false); }
     document.querySelectorAll('.nav').forEach((button) => {
-      button.hidden = pageHidden(button.dataset.page);
-      if (!found && button.dataset.page === page) button.setAttribute('aria-current', 'page');
-      else button.removeAttribute('aria-current');
+      const hidden = pageHidden(button.dataset.page);
+      if (button.hidden !== hidden) button.hidden = hidden;
+      const current = !found && button.dataset.page === page;
+      if (current && button.getAttribute('aria-current') !== 'page') button.setAttribute('aria-current', 'page');
+      else if (!current) button.removeAttribute('aria-current');
       navBadge(button, found ? found.counts[button.dataset.page] || 0 : null);
     });
     for (const name of PAGES) {
       const section = document.getElementById('page-' + name);
-      section.hidden = !!found || name !== page;
-      if (!found && name === page) {
+      const hidden = !!found || name !== page;
+      if (section.hidden !== hidden) section.hidden = hidden;
+      if (!hidden) {
         if (INPUT_PAGES[name] || name === 'output' || name === 'troubleshoot') renderInputPage(section, name);
         else RENDER[name](name === 'vocab' || name === 'update' ? section : clear(section));
         // 從搜尋結果跳到一整頁時，焦點放在頁首標題上（go()）；背景重畫後還原焦點要找得到它。
@@ -1453,20 +1454,36 @@
   }
 
   let vocabActive = false;
+  let navigation = 0;
+  function refreshPageData() {
+    const visit = ++navigation;
+    if (page === 'overview') {
+      refreshInputMethods();
+      if (!vocabEnabled()) return;
+      const previous = vocab.overviewText();
+      vocab.refreshOverview().then(() => {
+        // 詞彙摘要沒變時，沿用總覽的玻璃按鈕，避免整頁拆掉再掛載。
+        if (visit === navigation && page === 'overview' && !find.open && previous !== vocab.overviewText()) render();
+      });
+    } else if (page === 'models') {
+      models.refresh().then(() => {
+        if (visit === navigation && page === 'models' && !find.open) render();
+      });
+    }
+  }
+
   function show(name) {
     const next = pageName(name);
+    const resetScroll = find.open || next !== page;
     // 換頁（側邊欄、頁面上的連結、外部的 --page）就離開搜尋結果；搜尋框裡的字留著，回到搜尋框就回到結果頁（#363）。
-    if (find.open) { find.open = false; document.querySelector('main').scrollTop = 0; }
+    find.open = false;
     find.back = false;
     find.heading = null;
     clearHit();
-    if (next !== page) document.querySelector('main').scrollTop = 0;
     page = next;
     inputMethods.leave();
-    if (page === 'overview') refreshInputMethods();
-    if (page === 'overview' && vocabEnabled()) vocab.refreshOverview().then(() => { if (page === 'overview') render(); });
-    if (page === 'models') models.refresh().then(() => { if (page === 'models') render(); });
-    render();
+    refreshPageData();
+    render({ resetScroll });
     if (page === 'update') loadNotes(true); // 開更新頁：快取沒有要列的版本時 0c-update 取一次（#410）
   }
 

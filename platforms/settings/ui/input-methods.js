@@ -160,7 +160,7 @@
       const before = now();
       use(found);
       Object.assign(st, { rows: found.rows, error: found.error });
-      if (now() !== before) ctx.render();
+      if (ctx.visible() && now() !== before) ctx.render();
     }
 
     function start(kind, what) {
