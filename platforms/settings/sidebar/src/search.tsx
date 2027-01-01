@@ -7,6 +7,9 @@ import { styleSelect } from './style-select'
 import { overviewButtons } from './overview-buttons'
 import { settingsSwitches } from './mode-switches'
 import { shiftControls } from './shift-controls'
+import { notifications } from './notifications'
+import { resetDialog } from './reset-dialog'
+import { vocabButtons } from './vocab-buttons'
 
 const field = createInputController()
 const root = createRoot(document.getElementById('sidebar-search')!)
@@ -60,6 +63,9 @@ window.ZcStyleSelect = styleSelect
 window.ZcOverviewButtons = overviewButtons
 window.ZcSettingsSwitches = settingsSwitches
 window.ZcShiftControls = shiftControls
+window.ZcNotifications = notifications
+window.ZcResetDialog = resetDialog
+window.ZcVocabButtons = vocabButtons
 window.ZcSidebarSearch = {
   render: renderSearch,
   setValue: (value: string) => field.setValue(value),

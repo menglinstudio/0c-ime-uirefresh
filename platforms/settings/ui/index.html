@@ -2,6 +2,8 @@
 <html lang="zh-Hant-TW">
 <head>
 <meta charset="utf-8">
+<!-- 空值讓 UI SDK 透過 adoptedStyleSheets 載入通知與對話框的樣式，沿用目前的 CSP。 -->
+<meta property="csp-nonce" content="">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>靈犀注音設定</title>
 <link rel="stylesheet" href="preflight.css">
@@ -36,7 +38,7 @@
     </nav>
   </aside>
   <main>
-    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <div id="settings-notifications"></div>
     <button type="button" id="search-back" class="search-back" hidden></button>
     <section id="page-search" class="page search-page" aria-labelledby="search-title" hidden></section>
     <section id="page-overview" class="page" hidden></section>

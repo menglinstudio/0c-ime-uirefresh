@@ -32,62 +32,48 @@
       ask: '會刪除學習紀錄與升級前的備份，無法復原。手動加入的詞會保留。',
       done: '已清除學習紀錄，自訂詞彙已保留。',
     } : TEXT;
-    const st = { ask: false, busy: false, done: false };
     let root = null;
+    let pending = false;
 
-    function focus(key) {
-      const node = root && root.querySelector('[data-focus="' + key + '"]');
-      if (node) node.focus();
-    }
-
-    async function reset() {
-      if (st.busy) return;
-      st.busy = true;
-      st.ask = false;
-      draw();
-      let tone = 'error';
-      try {
-        const [text, kind] = resultText(await invoke('personal_command', { action: 'reset' }));
-        tone = kind;
-        toast(kind === 'ok' ? copy.done : text, kind);
-      } catch (error) {
-        toast('沒有清除完成：' + error, 'error');
-      } finally {
-        st.busy = false;
-        st.done = tone === 'ok';
-        draw();
-        focus('personal-reset');
-      }
-      if (tone === 'ok' && ctx.onDone) ctx.onDone();
-    }
-
-    // data-k 讓 vocab.js 重畫區塊時（keepFocus）認得這幾個控制項。
-    function draw() {
-      if (!root) return;
-      clear(root);
-      const button = h('button', {
-        type: 'button', class: 'secondary', 'data-focus': 'personal-reset', 'data-k': 'personal-reset', disabled: st.busy || st.ask, 'aria-labelledby': 'label-personal-reset',
-        onclick: () => { st.ask = true; st.done = false; draw(); focus('personal-reset-cancel'); },
-      }, st.busy ? '清除中…' : '清除…');
-      root.append(h('div', { class: 'card' }, h('div', { class: 'row' },
-        h('div', {}, h('div', { class: 'label', id: 'label-personal-reset' }, copy.label),
-          h('div', { class: 'desc' }, st.done ? copy.done : copy.desc)),
-        button)));
-      // 確認出現時焦點先放在「取消」（連按兩下不會誤清），取消後回到「清除…」。
-      if (st.ask) {
-        root.append(h('div', { class: 'notice', role: 'alertdialog', 'aria-labelledby': 'label-personal-reset', 'aria-describedby': 'personal-reset-ask' },
-          h('p', { id: 'personal-reset-ask' }, copy.ask),
-          h('div', { class: 'actions' },
-            h('button', { type: 'button', class: 'primary', 'data-focus': 'personal-reset-confirm', 'data-k': 'personal-reset-confirm', onclick: reset }, '確認清除'),
-            h('button', { type: 'button', class: 'secondary', 'data-focus': 'personal-reset-cancel', 'data-k': 'personal-reset-cancel', onclick: () => { st.ask = false; draw(); focus('personal-reset'); } }, '取消'))));
-      }
-    }
-
-    // container 在頁面存在期間不變；只在第一次（或換了容器）時畫。
+    // 重畫詞彙時保留原本的按鈕，關閉確認視窗後焦點才能回到原處。
     function mount(container) {
       if (root === container) return;
       root = container;
-      draw();
+      clear(root);
+      const desc = h('div', { class: 'desc' }, copy.desc);
+      const trigger = window.ZcVocabButtons.mount({
+        class: 'secondary', 'data-focus': 'personal-reset', 'data-k': 'personal-reset',
+        'aria-labelledby': 'label-personal-reset', 'aria-haspopup': 'dialog', onclick: requestReset,
+      }, '清除…');
+      const host = h('div', {});
+      root.append(h('div', { class: 'card' }, h('div', { class: 'row' },
+        h('div', {}, h('div', { class: 'label', id: 'label-personal-reset' }, copy.label), desc),
+        trigger)), host);
+      const button = trigger.firstElementChild;
+      const confirm = window.ZcResetDialog.mount(host, copy, button);
+
+      async function requestReset() {
+        // 確認視窗開啟到指令完成前只接受一次，避免快速連按重複排入清除。
+        if (pending) return;
+        pending = true;
+        try {
+          if (!(await confirm())) return;
+          window.ZcVocabButtons.update(trigger, { disabled: true, label: '清除中…' });
+          desc.textContent = copy.desc;
+          const [text, kind] = resultText(await invoke('personal_command', { action: 'reset' }));
+          toast(kind === 'ok' ? copy.done : text, kind);
+          if (kind !== 'ok') return;
+          desc.textContent = copy.done;
+        } catch (error) {
+          toast('沒有清除完成：' + error, 'error');
+          return;
+        } finally {
+          pending = false;
+          window.ZcVocabButtons.update(trigger, { disabled: false, label: '清除…' });
+          button.focus();
+        }
+        if (ctx.onDone) ctx.onDone();
+      }
     }
 
     return { mount };

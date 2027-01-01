@@ -53,6 +53,19 @@ function fakeDom() {
   return { h: make, clear: (node) => { node.kids = []; return node; } };
 }
 
+// 真實對話框的焦點和取消操作由 product_page_test.py 驗證，這裡只模擬確認結果。
+window.ZcResetDialog = { mount: () => async () => true };
+window.ZcVocabButtons = {
+  mount(attrs, label) {
+    const { h } = fakeDom();
+    const button = h('button', attrs, label);
+    return Object.assign(h('span', {}, button), { firstElementChild: button });
+  },
+  update(host, { label, disabled }) {
+    Object.assign(host.firstElementChild, { textContent: label, disabled });
+  },
+};
+
 async function press(container, invokeResult) {
   const { h, clear } = fakeDom();
   const toasts = [];
@@ -60,9 +73,7 @@ async function press(container, invokeResult) {
   const ui = window.ZcPersonalReset({ h, clear, toast: (text, kind) => toasts.push([text, kind]), invoke: async () => invokeResult, onDone: () => { done += 1; } });
   const root = container || h('div', {});
   ui.mount(root);
-  root.querySelector('[data-focus="personal-reset"]').attrs.onclick();
-  assert.ok(root.querySelector('[data-focus="personal-reset-cancel"]').focused, '確認出現時焦點在「取消」');
-  await root.querySelector('[data-focus="personal-reset-confirm"]').attrs.onclick();
+  await root.querySelector('[data-focus="personal-reset"]').attrs.onclick();
   return { root, toasts, done };
 }
 
@@ -71,7 +82,6 @@ test('清除成功：提示、卡片說明換成已清除，並通知「靈犀�
   assert.deepStrictEqual(toasts, [[L.TEXT.done, 'ok']]);
   assert.strictEqual(done, 1);
   assert.ok(root.querySelector('[data-focus="personal-reset"]').focused, '完成後焦點回到「清除…」');
-  assert.strictEqual(root.querySelector('[data-focus="personal-reset-confirm"]'), null, '確認收起來');
 });
 
 test('沒有清除完成（busy、錯誤）：不通知重新讀取', async () => {

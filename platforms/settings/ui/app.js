@@ -20,7 +20,6 @@
     busy: new Set(), profileBusy: false, checking: false, updating: null, modeBusy: false, repairAsk: false, exporting: false, summary: null,
   };
   let page = 'overview';
-  let toastTimer = null;
   let product = window.ZcProduct(window.ZC_PRODUCT);
   // 「我的詞彙」只在 features.vocab 為 true 時出現（0.2.0 起恆為 true；舊版 0c-update 沒有這個欄位時藏起來）；
   // null 表示還不知道（狀態還沒讀到）。
@@ -86,12 +85,7 @@
   }
 
   function toast(message, kind) {
-    const node = document.getElementById('toast');
-    node.textContent = message;
-    node.className = 'toast' + (kind === 'error' ? ' error' : kind === 'warn' ? ' warn' : '');
-    node.hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { node.hidden = true; }, kind === 'ok' ? 5000 : 12000);
+    window.ZcNotifications.toast(message, kind);
   }
 
   // ---- 文字 ----
