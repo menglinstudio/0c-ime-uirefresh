@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  window.ZcInputControls = function ({ h, labels, candidates, resume, glass, styleChoice }) {
+  window.ZcInputControls = function ({ h, labels, candidates, isMac, resume, glass, styleChoice }) {
     const tabs = new Set(['toggle-key', 'start-mode', 'mode-memory',
       'candidate-layout', 'candidate-rows', 'candidate-size', 'style-page-size', 'selection', 'candidate-cursor', 'dayi-keys']);
     const dropdown = new Set(['keyboard-layout', 'selection-keys', 'shift-symbol-halfwidth', 'cjk-latin-space']);
@@ -141,6 +141,7 @@
       const count = rows > 2 ? rows * columns : perPage;
       const keyed = rows > 2 ? Math.min(perPage, columns * 2) : perPage;
       const list = h('div', { class: 'candidate-example' });
+      if (isMac()) list.classList.add('macos');
       list.classList.add(layout === 'grid' ? (columns === 4 ? 'four' : 'five') : layout === 'horizontal' ? 'across' : 'down');
       if (size === 'large' || size === 'extra-large') list.classList.add(size);
       const button = h('button', {
@@ -151,12 +152,20 @@
         const n = fullPage || layout === 'grid' ? count : layout === 'horizontal' ? 5 : 3;
         button.textContent = fullPage ? '收合預覽' : '看整頁';
         button.setAttribute('aria-expanded', String(fullPage));
-        list.replaceChildren(...Array.from(candidates().slice(0, n), (c, i) =>
-          h('span', {}, h('small', {}, i < keyed ? keys[i] : ''), c)));
+        // 讓 CSS 以同頁最寬的鍵標對齊，未標鍵的候選字也保留相同縮排。
+        const pageKeys = keys.slice(0, Math.min(n, keyed));
+        const letters = Array.from(pageKeys.replace(/[0-9]/g, '')).join('\n');
+        const numbers = Array.from(pageKeys.replace(/[^0-9]/g, '')).join('\n');
+        list.replaceChildren(...Array.from(candidates().slice(0, n), (c, i) => {
+          const key = pageKeys[i] || '';
+          return h('span', {}, h('i', { 'aria-hidden': 'true', 'data-letters': letters, 'data-numbers': numbers }),
+            h('small', { class: /^[0-9]$/.test(key) ? 'number' : null }, key), c);
+        }));
       }
       draw();
-      return h('div', { class: 'setting-preview' },
-        h('div', { class: 'candidate-caption' }, '排列預覽', layout !== 'grid' ? button : null), list);
+      return h('div', { class: 'setting-preview candidate-preview' },
+        h('div', { class: 'candidate-caption' }, '排列預覽', layout !== 'grid' ? button : null),
+        h('div', { class: 'candidate-scroll' }, list));
     }
 
     return { choice, candidatePreview };

@@ -555,6 +555,7 @@
     styleChoice,
     glass: window.ZcShiftControls,
     h, labels: VALUE, candidates: () => product.candidates,
+    isMac: () => isMac(),
     resume: resumeInput,
   });
 

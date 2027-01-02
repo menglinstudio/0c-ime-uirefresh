@@ -56,19 +56,84 @@
 .trial-key:enabled:hover { border-color: var(--accent); }
 .trial-key.holding { transform: translateY(2px); color: var(--accent-text); background: var(--accent); box-shadow: none; }
 .trial-result { font-variant-numeric: tabular-nums; }
+.candidate-preview { flex-wrap: wrap; min-width: 0; }
 .candidate-caption { flex: none; display: grid; gap: 4px; }
+/* 窄視窗只捲動外層，保留候選窗原尺寸及陰影。 */
+.candidate-scroll { min-width: 0; max-width: 100%; overflow-x: auto; padding: 4px; }
+
+/* 兩端沿用 CandidatePanel.swift 的固定留白與圓角，字型、字級與色票依平台。 */
 .candidate-example {
-  display: grid; max-width: 100%; overflow-x: auto; gap: 4px 8px; padding: 8px;
-  font-size: 16px; color: var(--text); background: var(--panel); border-radius: 8px; border: 1px solid var(--line);
+  --number-size: 11px;
+  --key-color: #858585;
+  --ring: rgb(0 0 0 / 12%);
+  --selection: #0084d1;
+  --selected-text: white;
+  --selected-key: rgb(255 255 255 / 48%);
+  display: grid; width: max-content; padding: 4px; gap: 4px; border-radius: 12px;
+  grid-template-columns: repeat(var(--columns, 1), 1fr);
+  color: #202020; background: white;
+  box-shadow: 0 0 0 1px var(--ring), 0 1px 3px rgb(0 0 0 / 10%), 0 1px 2px -1px rgb(0 0 0 / 10%);
+  font: 500 16px/20px "Google Sans Medium", "Google Sans", "Noto Sans CJK TC Medium",
+    "Noto Sans CJK TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
 }
-.candidate-example.four { grid-template-columns: repeat(4, auto); }
-.candidate-example.five { grid-template-columns: repeat(5, auto); }
-.candidate-example.across { grid-auto-flow: column; }
-.candidate-example.large { font-size: 20px; }
-.candidate-example.extra-large { font-size: 26px; }
-.candidate-example span { padding: 2px 8px; white-space: nowrap; }
-.candidate-example span:first-child { border-radius: 4px; background: var(--accent-soft); color: var(--heading); }
-.candidate-example small { display: inline-block; min-width: 1ch; color: var(--muted); margin-right: 8px; font-size: 14px; }
+.candidate-example.large { --number-size: 14px; font-size: 21px; line-height: 27px; }
+.candidate-example.extra-large { --number-size: 19px; font-size: 28px; line-height: 36px; }
+.candidate-example.down { row-gap: .125em; row-gap: round(nearest, .125em, 1px); }
+.candidate-example.four { --columns: 4; }
+.candidate-example.five { --columns: 5; }
+.candidate-example.across { display: flex; }
+.candidate-example > span {
+  display: grid; grid-template-columns: max-content max-content 1fr; align-items: center;
+  padding: 4px 8px; white-space: nowrap;
+}
+/* 鍵標與量寬用的文字疊在第一欄，第二欄保留兩個候選字級的空白。 */
+.candidate-example :is(i, small) { grid-area: 1 / 1; }
+.candidate-example i { visibility: hidden; white-space: pre; height: 0; overflow: hidden; font-style: normal; }
+.candidate-example i::before { content: attr(data-letters); display: block; }
+.candidate-example i::after { content: attr(data-numbers); }
+.candidate-example > span::before { grid-area: 1 / 2; content: '  '; white-space: pre; }
+.candidate-example small { color: var(--key-color); font-size: inherit; }
+.candidate-example small.number, .candidate-example i::after { font-size: var(--number-size); }
+.candidate-example > span:first-child {
+  border-radius: 8px; background: var(--selection); color: var(--selected-text);
+}
+.candidate-example > span:first-child small { color: var(--selected-key); }
+@media (prefers-color-scheme: dark) {
+  .candidate-example {
+    --key-color: #8b8b8b; --ring: rgb(255 255 255 / 15%);
+    background: #202020; color: #f2f2f2;
+  }
+}
+@media (forced-colors: active) {
+  .candidate-example {
+    forced-color-adjust: none; background: Canvas; color: CanvasText; outline: 1px solid CanvasText;
+    --key-color: CanvasText; --selection: Highlight; --selected-text: HighlightText; --selected-key: HighlightText;
+  }
+}
+/* macOS 以系統字型及強調色顯示，只有數字降低不透明度。 */
+.candidate-example.macos {
+  --number-size: calc(2em / 3);
+  --key-color: inherit;
+  --selected-key: inherit;
+  --selection: #007aff;
+  --selected-text: white;
+  font: 400 16px/1.25 -apple-system, system-ui, sans-serif;
+  color: CanvasText; background: Canvas;
+  box-shadow: 0 0 0 .5px var(--ring), 0 4px 12px rgb(0 0 0 / 15%);
+}
+.candidate-example.macos.large { font-size: 24px; }
+.candidate-example.macos.extra-large { font-size: 32px; }
+.candidate-example.macos small.number { opacity: .48; }
+@supports (color: -apple-system-control-accent) {
+  .candidate-example.macos { --selection: -apple-system-control-accent; }
+}
+@media (prefers-reduced-transparency: no-preference) {
+  .candidate-example.macos {
+    background: color-mix(in srgb, Canvas 80%, transparent);
+    -webkit-backdrop-filter: blur(20px) saturate(1.5);
+    backdrop-filter: blur(20px) saturate(1.5);
+  }
+}
 @container (max-width: 612px) {
   .input-page .row:has(.shift-tabs, .glass-select-field) { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .input-page .card:has(.shift-tabs, .glass-select-field) { grid-template-columns: max-content minmax(0, 1fr); column-gap: 0; }

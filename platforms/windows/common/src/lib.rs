@@ -283,12 +283,21 @@ pub fn has_content(m: &UiMessage) -> bool {
 }
 
 /// 與繪製一致的候選列命中；提示、頁碼、邊距不會選字。
-pub fn hit_candidate(m: &UiMessage, y: i32, pad: i32, row: i32, small_row: i32) -> Option<i64> {
+pub fn hit_candidate(m: &UiMessage, y: i32, pad: i32, row: i32, small_row: i32, gap: i32) -> Option<i64> {
     let first = pad + header_height(m, small_row);
-    if y < first || row <= 0 {
+    if y < first || row <= 0 || gap < 0 {
         return None;
     }
-    m.candidates.get(((y - first) / row) as usize).map(|c| c.id)
+    let stride = row + gap;
+    if (y - first) % stride >= row {
+        return None;
+    }
+    m.candidates.get(((y - first) / stride) as usize).map(|c| c.id)
+}
+
+/// 整頁不足一排時只留實際欄數，多排的末列則沿用首列欄寬。
+pub fn candidate_columns(m: &UiMessage) -> usize {
+    m.columns.clamp(1, 10).min(m.candidates.len().max(1))
 }
 
 /// Grid geometry is shared by drawing and pointer selection. It retains empty
@@ -301,7 +310,7 @@ pub fn candidate_cells(
     row: i32,
     small_row: i32,
 ) -> Vec<CandidateCell> {
-    let columns = m.columns.clamp(1, 10);
+    let columns = candidate_columns(m);
     let cell_width = ((width - 2 * pad - column_gap * (columns as i32 - 1)) / columns as i32).max(1);
     let top = pad + header_height(m, small_row);
     m.candidates
@@ -439,11 +448,11 @@ mod tests {
         };
         // 補全提示一般字級一列 28（#118）：第一個候選從 8 + 28 開始。
         for y in [0, 7, 8, 35, 92, 100] {
-            assert_eq!(hit_candidate(&m, y, 8, 28, 20), None);
+            assert_eq!(hit_candidate(&m, y, 8, 28, 20, 0), None);
         }
-        assert_eq!(hit_candidate(&m, 36, 8, 28, 20), Some(8));
-        assert_eq!(hit_candidate(&m, 63, 8, 28, 20), Some(8));
-        assert_eq!(hit_candidate(&m, 64, 8, 28, 20), Some(42));
+        assert_eq!(hit_candidate(&m, 36, 8, 28, 20, 0), Some(8));
+        assert_eq!(hit_candidate(&m, 63, 8, 28, 20, 0), Some(8));
+        assert_eq!(hit_candidate(&m, 64, 8, 28, 20, 0), Some(42));
     }
 
     #[test]
@@ -474,19 +483,19 @@ mod tests {
         // 提示優先：有提示時標題不畫，提示一列 28（20 × 7 / 5）：第一個候選從 8 + 28 開始。
         assert_eq!(header_lines(&m), vec![m.notice.as_str()]);
         assert_eq!(header_height(&m, 20), 28);
-        assert_eq!(hit_candidate(&m, 35, 8, 28, 20), None);
-        assert_eq!(hit_candidate(&m, 36, 8, 28, 20), Some(5));
+        assert_eq!(hit_candidate(&m, 35, 8, 28, 20, 0), None);
+        assert_eq!(hit_candidate(&m, 36, 8, 28, 20, 0), Some(5));
         let cells = candidate_cells(&m, 300, 8, 4, 28, 20);
         assert_eq!(cells[0].top, 36);
         // 補全提示照常在提示之後，也是一般字級（#118）；提示收起後標題回來。
         let with_hint = UiMessage { suggestion: "補全".into(), ..m.clone() };
         assert_eq!(header_lines(&with_hint), vec![m.notice.as_str(), "補全"]);
         assert_eq!(header_height(&with_hint, 20), 56);
-        assert_eq!(hit_candidate(&with_hint, 63, 8, 28, 20), None);
-        assert_eq!(hit_candidate(&with_hint, 64, 8, 28, 20), Some(5));
+        assert_eq!(hit_candidate(&with_hint, 63, 8, 28, 20, 0), None);
+        assert_eq!(hit_candidate(&with_hint, 64, 8, 28, 20, 0), Some(5));
         let later = UiMessage { notice: String::new(), ..m.clone() };
         assert_eq!(header_lines(&later), vec!["標題"]);
-        assert_eq!(hit_candidate(&later, 28, 8, 28, 20), Some(5));
+        assert_eq!(hit_candidate(&later, 28, 8, 28, 20, 0), Some(5));
         let back: UiMessage = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!(back, m);
     }
@@ -513,11 +522,11 @@ mod tests {
             };
             let first = if suggestion.is_empty() { 8 } else { 36 }; // 補全提示一般字級一列 28（#118）
             for y in 0..first {
-                assert_eq!(hit_candidate(&m, y, 8, 28, 20), None);
+                assert_eq!(hit_candidate(&m, y, 8, 28, 20, 0), None);
             }
-            assert_eq!(hit_candidate(&m, first, 8, 28, 20), Some(8));
-            assert_eq!(hit_candidate(&m, first + 28, 8, 28, 20), Some(42));
-            assert_eq!(hit_candidate(&m, first + 56, 8, 28, 20), None);
+            assert_eq!(hit_candidate(&m, first, 8, 28, 20, 0), Some(8));
+            assert_eq!(hit_candidate(&m, first + 28, 8, 28, 20, 0), Some(42));
+            assert_eq!(hit_candidate(&m, first + 56, 8, 28, 20, 0), None);
         }
     }
 

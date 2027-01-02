@@ -44,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::{w, PCWSTR};
 use zuin_win_common::{
     heading_height,
-    candidate_cells, candidate_key, font_size, has_content, header_height, header_lines, hit_candidate, large_heading,
+    candidate_cells, candidate_columns, candidate_key, font_size, has_content, header_height, header_lines, hit_candidate, large_heading,
     menu_heading, notice_expires, notice_row, product, CandidateCell, UiCandidate, UiMessage, NOTICE_MS, STANDARD_FONT_SIZE, WM_SELECT_CANDIDATE,
 };
 
@@ -148,7 +148,6 @@ struct Theme {
     bg: HBRUSH,
     highlight: HBRUSH,
     window_pad: i32,
-    selection_margin: i32,
     selection_pad_x: i32,
     selection_pad_y: i32,
     selection_corners: frame::SelectionCorners,
@@ -159,14 +158,13 @@ struct Theme {
     keycap_pad_x: i32,
     note_gap: i32,
     note_min_label: i32,
-    key_pad_x: i32,
-    candidate_pad_x: i32,
+    key_gap: i32,
+    row_gap: i32,
     grid_limit: i32,
     footer_gap: i32,
     ink_centers: [i32; 4],
     tab_center: i32,
     keycap_border: frame::KeycapBorder,
-    min_width: i32,
     row: i32,
     small_row: i32,
     colors: Palette,
@@ -338,8 +336,10 @@ fn build_theme(dpi: u32, size: u32) -> Theme {
     let fonts = PrivateFonts::acquire();
     let scale = |px: i32| scaled(px, dpi, size);
     let colors = palette::system_palette();
-    let line_height = scale(24);
-    let selection_pad_y = scale(2);
+    // 同 macOS CandidateGeometry：留白、圓角只隨 DPI 縮放，字級只影響文字和直排間距。
+    let fixed = |px: i32| scaled(px, dpi, STANDARD_FONT_SIZE);
+    let line_height = scale(20);
+    let selection_pad_y = fixed(4);
     let latin = [w!("Google Sans Medium"), w!("Google Sans"), w!("Noto Sans CJK TC Medium"), w!("Noto Sans CJK TC")];
     let cjk_faces = [w!("Noto Sans CJK TC Medium"), w!("Noto Sans CJK TC"), w!("Noto Sans TC Medium"), w!("Noto Sans TC")];
     unsafe {
@@ -360,6 +360,8 @@ fn build_theme(dpi: u32, size: u32) -> Theme {
             ink_center(dc, small_cjk, "國"),
         ];
         let tab_center = ink_center(dc, small, "Tab");
+        // 鍵標後兩個空白沿用候選字字級，數字縮小也保留同樣間距。
+        let key_gap = measure(dc, font, &[b' ' as u16; 2]);
         ReleaseDC(None, dc);
         Theme {
             _fonts: fonts,
@@ -373,7 +375,6 @@ fn build_theme(dpi: u32, size: u32) -> Theme {
             ink_centers,
             tab_center,
             keycap_border: frame::KeycapBorder::new(scale(4), scale(1).max(1), colors),
-            min_width: scaled(160, dpi, STANDARD_FONT_SIZE),
             color_emoji: if colors.color_fonts {
                 color_text::ColorText::new(scale(24) as f32).ok()
             } else {
@@ -383,22 +384,21 @@ fn build_theme(dpi: u32, size: u32) -> Theme {
             bg: CreateSolidBrush(windows::Win32::Foundation::COLORREF(colors.background)),
             highlight: CreateSolidBrush(windows::Win32::Foundation::COLORREF(colors.selection)),
             colors,
-            window_pad: scale(4),       // 視窗四邊內距
-            selection_margin: scale(4), // 所有排列的反白區左右留白
-            selection_pad_x: scale(4),  // 所有候選共用，切換反白時文字不移動
+            window_pad: fixed(4),
+            selection_pad_x: fixed(8),
             selection_pad_y,
-            selection_corners: frame::SelectionCorners::new(scale(8), colors),
-            frame_radius: scale(12),
+            selection_corners: frame::SelectionCorners::new(fixed(8), colors),
+            frame_radius: fixed(12),
             line_height,
-            column_gap: scale(4),       // 格狀欄距
-            suggestion_gap: scaled(8, dpi, STANDARD_FONT_SIZE),
+            column_gap: fixed(4),
+            suggestion_gap: fixed(8),
             keycap_pad_x: scale(4),
             note_gap: scale(8),
             note_min_label: scale(20),
-            key_pad_x: scale(4),
-            candidate_pad_x: scale(4),  // 候選字本身的左右內距，與鍵標分開
+            key_gap,
+            row_gap: scale(2),
             grid_limit: scale(160),
-            footer_gap: scaled(4, dpi, STANDARD_FONT_SIZE),
+            footer_gap: fixed(4),
             row: line_height + 2 * selection_pad_y,
             small_row: scale(20),
         }
@@ -504,20 +504,19 @@ fn prefix_width(hdc: HDC, t: &Theme, prefix: &[u16]) -> i32 {
         return 0;
     }
     let font = if numeric_prefix(prefix) { t.number } else { t.font };
-    2 * t.key_pad_x + match prefix.strip_prefix(&[SPACE_KEY]) {
+    t.key_gap + match prefix.strip_prefix(&[SPACE_KEY]) {
         Some(rest) => space_key_width(hdc, t.number) + measure(hdc, t.number, rest),
         None => measure(hdc, font, prefix),
     }
 }
 
-/// 鍵標和候選共用 24px 列高與置中方式；深色、反白及高對比模式保留對比度。
+/// 鍵標和候選共用列高與置中方式；深色、反白及高對比模式保留對比度。
 unsafe fn draw_prefix(hdc: HDC, x: i32, top: i32, t: &Theme, selected: bool, prefix: &[u16]) {
     let color = t.colors.key_color(selected);
     let previous = SetTextColor(hdc, windows::Win32::Foundation::COLORREF(color));
     let numeric = numeric_prefix(prefix);
     let font = if numeric { t.number } else { t.font };
     let old = SelectObject(hdc, HGDIOBJ(font.0));
-    let x = x + t.key_pad_x;
     let y = if numeric {
         top + (t.line_height - t.number_centers[0]).div_euclid(2)
     } else {
@@ -664,6 +663,14 @@ enum Row {
 }
 
 impl Row {
+    fn gap_before(&self, t: &Theme) -> i32 {
+        match self {
+            Row::Candidate { index, .. } if *index > 0 => t.row_gap,
+            Row::Footer => t.footer_gap,
+            _ => 0,
+        }
+    }
+
     /// 列高；提示列與 common::header_height 用同一個值，命中測試才對得上。
     fn height(&self, t: &Theme) -> i32 {
         match self {
@@ -716,11 +723,10 @@ fn vertical_lines(m: &UiMessage, t: &Theme, hdc: HDC) -> impl Iterator<Item = (V
     let rows = lines(m);
     let column = grid_key_width(m, t, hdc);
     let keycap = suggestion_offset(m, t, hdc);
-    let candidate_start = column + t.candidate_pad_x;
     rows.into_iter().map(move |(text, row)| {
         let offset = match row {
             Row::Suggestion => keycap,
-            Row::Candidate { .. } => candidate_start,
+            Row::Candidate { .. } => column,
             _ => 0,
         };
         (text, row, offset)
@@ -764,16 +770,6 @@ unsafe fn text_height(hdc: HDC, font: HFONT, text: &[u16], width: i32) -> i32 {
     rect.bottom - rect.top
 }
 
-/// 所有排列共用反白到內容的縮排。格狀只在相鄰反白框之間加欄距。
-fn item_inset(t: &Theme) -> i32 {
-    (t.window_pad - t.selection_margin).max(0)
-}
-
-// Windows 單列橫排使用每頁的選字鍵數，多排固定 4 或 5 欄，末頁也維持等寬。
-fn horizontal(m: &UiMessage) -> bool {
-    m.columns > 5 && m.kind != "emoji" && !m.candidates.is_empty() && m.candidates.len() <= m.columns
-}
-
 fn heading_inset(m: &UiMessage, t: &Theme, h: &str) -> i32 {
     if h == m.suggestion {
         t.suggestion_gap
@@ -788,7 +784,7 @@ fn suggestion_offset(m: &UiMessage, t: &Theme, hdc: HDC) -> i32 {
 
 // 均分剩餘空間。工作區太窄時先保留短詞寬度，較長的詞折行。
 fn distribute(widths: &mut [i32], available: i32) {
-    let mut spare = available - widths.iter().sum::<i32>();
+    let spare = available - widths.iter().sum::<i32>();
     let mut remaining = widths.len() as i32;
     if spare < 0 {
         let mut order: Vec<_> = (0..widths.len()).collect();
@@ -799,11 +795,14 @@ fn distribute(widths: &mut [i32], available: i32) {
             space -= widths[i];
             remaining -= 1;
         }
-    } else {
-        for width in widths {
-            let extra = spare / remaining;
-            *width += extra;
-            spare -= extra;
+    } else if spare > 0 {
+        // 頁尾較寬：先保留寬於平均的長詞，其餘均分。
+        let mut order: Vec<_> = (0..widths.len()).collect();
+        order.sort_unstable_by_key(|&i| std::cmp::Reverse(widths[i]));
+        let mut space = available;
+        for i in order {
+            widths[i] = widths[i].max(space / remaining);
+            space -= widths[i];
             remaining -= 1;
         }
     }
@@ -813,42 +812,39 @@ struct Grid {
     width: i32,
     height: i32,
     cells: Vec<CandidateCell>,
-    keys: Vec<i32>,
+    key_width: i32,
     notes: Vec<i32>,
 }
 
 /// 量測、繪製和點選共用格子座標。
 fn grid_layout(m: &UiMessage, max_width: i32, t: &Theme, hdc: HDC) -> Grid {
-    let single = horizontal(m);
-    let columns = if single { m.candidates.len() } else { m.columns.clamp(1, 10) } as i32;
-    let mut keys = Vec::with_capacity(m.candidates.len());
+    let columns = candidate_columns(m);
+    let single = m.candidates.len() <= columns;
     let mut widths = Vec::with_capacity(m.candidates.len());
     let mut notes = Vec::with_capacity(m.candidates.len());
-    let common_key = if single { 0 } else { grid_key_width(m, t, hdc) };
-    let padding = 2 * (item_inset(t) + t.selection_pad_x);
-    for (i, candidate) in m.candidates.iter().enumerate() {
-        let (prefix, label, note) = grid_texts(i, candidate);
+    let key_width = grid_key_width(m, t, hdc);
+    let padding = 2 * t.selection_pad_x;
+    for candidate in &m.candidates {
+        let label: Vec<u16> = candidate.text.encode_utf16().collect();
         let width = if m.kind == "emoji" {
             measure(hdc, t.emoji, &label)
         } else {
             inline_text(hdc, t, false, &label, None)
         };
-        let key = if single { prefix_width(hdc, t, &prefix) } else { common_key };
-        keys.push(key);
-        let label_width = key + width + 2 * t.candidate_pad_x;
-        let note = note_width(hdc, t, note);
+        let label_width = key_width + width;
+        let note = note_width(hdc, t, visible_note(candidate));
         notes.push(note);
         let gap = if note > 0 { t.note_gap } else { 0 };
         let natural = label_width + gap + note + padding;
-        // 多排單格限制在 160px，顏文字 240px。短詞維持原本的最小格寬。
+        // 多排單格限制在 160px，顏文字 240px。
         let cap = if m.kind == "kaomoji" { t.grid_limit * 3 / 2 } else { t.grid_limit };
-        let cell = if single { natural } else { natural.clamp(t.line_height * 3, cap) };
+        let cell = if single { natural } else { natural.min(cap) };
         widths.push(cell);
     }
     let content = if single {
         widths.iter().sum::<i32>()
     } else {
-        widths.iter().copied().max().unwrap_or(0) * columns
+        widths.iter().copied().max().unwrap_or(0) * columns as i32
     };
     let headings = header_lines(m)
         .iter()
@@ -860,53 +856,52 @@ fn grid_layout(m: &UiMessage, max_width: i32, t: &Theme, hdc: HDC) -> Grid {
         .max()
         .unwrap_or(0);
     let footer_width = if m.candidates.is_empty() { 0 } else { footer_width(hdc, t, &page_line(m)) };
-    let gaps = 2 * t.selection_margin + (columns - 1) * t.column_gap;
-    let minimum = if m.candidates.is_empty() { 0 } else { t.min_width };
-    let width = (content + gaps).max(minimum)
+    let gaps = 2 * t.window_pad + (columns as i32 - 1) * t.column_gap;
+    let width = (content + gaps)
         .max(headings)
         .max(footer_width)
         .min(max_width)
         .max(1);
-    let inset = item_inset(t);
-    let mut cells = candidate_cells(m, width + 2 * inset, t.window_pad, t.column_gap, t.row, t.small_row);
+    let mut cells = candidate_cells(m, width, t.window_pad, t.column_gap, t.row, t.small_row);
     if single {
         distribute(&mut widths, width - gaps);
-    }
-    let mut left = t.selection_margin;
-    let mut row = t.row;
-    for (i, cell) in cells.iter_mut().enumerate() {
-        if single {
+        let mut left = t.window_pad;
+        for (cell, width) in cells.iter_mut().zip(widths) {
             cell.left = left;
-            cell.width = widths[i];
+            cell.width = width;
             left += cell.width + t.column_gap;
-        } else {
-            cell.left -= inset;
         }
-        let inner = cell.width - padding;
-        let label: Vec<u16> = m.candidates[i].text.encode_utf16().collect();
-        let available = inner - keys[i] - 2 * t.candidate_pad_x;
-        let width = (available - note_space(t, notes[i], available)).max(1);
-        unsafe {
-            let text = label_height(m, t, hdc, &label, width);
+    }
+    // 折行只撐高所在排，後續各排與頁尾接在該排下方。
+    let mut bottom = t.window_pad + header_height(m, t.small_row);
+    for (rank, cells_in_row) in cells.chunks_mut(columns).enumerate() {
+        let top = bottom + if rank == 0 { 0 } else { t.column_gap };
+        let mut row = t.row;
+        for (column, cell) in cells_in_row.iter().enumerate() {
+            let i = rank * columns + column;
+            let label: Vec<u16> = m.candidates[i].text.encode_utf16().collect();
+            let available = cell.width - padding - key_width;
+            let width = (available - note_space(t, notes[i], available)).max(1);
+            let text = unsafe { label_height(m, t, hdc, &label, width) };
             row = row.max(text + 2 * t.selection_pad_y);
         }
+        for cell in cells_in_row {
+            cell.top = top;
+            cell.height = row;
+        }
+        bottom = top + row;
     }
-    for (i, cell) in cells.iter_mut().enumerate() {
-        cell.top += (i as i32 / columns) * (row - t.row);
-        cell.height = row;
-    }
-    let rows = (m.candidates.len() as i32 + columns - 1) / columns;
     let footer_height = if m.candidates.is_empty() { 0 } else { t.footer_gap + t.small_row };
-    let height = 2 * t.window_pad + row * rows + header_height(m, t.small_row) + footer_height;
-    Grid { width, height, cells, keys, notes }
+    let height = bottom + footer_height + t.window_pad;
+    Grid { width, height, cells, key_width, notes }
 }
 
 fn footer_width(hdc: HDC, t: &Theme, text: &[u16]) -> i32 {
-    footer_text(hdc, t, text, None) + 2 * (t.window_pad + t.selection_pad_x + t.key_pad_x)
+    footer_text(hdc, t, text, None) + 2 * (t.window_pad + t.selection_pad_x)
 }
 
 fn draw_footer(hdc: HDC, t: &Theme, text: &[u16], width: i32, y: i32) {
-    let x = t.window_pad + t.selection_pad_x + t.key_pad_x;
+    let x = t.window_pad + t.selection_pad_x;
     let at = Some((x, y, t.small_row));
     if footer_text(hdc, t, text, None) <= width - 2 * x {
         footer_text(hdc, t, text, at);
@@ -934,20 +929,18 @@ unsafe fn begin_candidate(hdc: HDC, t: &Theme, mut rect: RECT, selected: bool, p
     SetTextColor(hdc, windows::Win32::Foundation::COLORREF(color));
     rect.top += t.selection_pad_y;
     rect.bottom -= t.selection_pad_y;
-    let padding = item_inset(t) + t.selection_pad_x;
-    rect.left += padding;
-    rect.right -= padding;
+    rect.left += t.selection_pad_x;
+    rect.right -= t.selection_pad_x;
     if !prefix.is_empty() {
         draw_prefix(hdc, rect.left, rect.top, t, selected, prefix);
     }
     rect.left += offset;
-    rect.right -= t.key_pad_x;
     rect
 }
 
 unsafe fn draw_grid(m: &UiMessage, hdc: HDC, width: i32, t: &Theme) -> Option<RECT> {
     let mut selection = None;
-    let Grid { cells, keys, notes, .. } = grid_layout(m, width, t, hdc);
+    let Grid { cells, key_width, notes, .. } = grid_layout(m, width, t, hdc);
     let mut heading_y = t.window_pad;
     for heading in header_lines(m) {
         let notice = !m.notice.is_empty() && heading == m.notice;
@@ -987,7 +980,7 @@ unsafe fn draw_grid(m: &UiMessage, hdc: HDC, width: i32, t: &Theme) -> Option<RE
             t.colors.background
         };
         let (prefix, mut text, note) = grid_texts(i, &m.candidates[i]);
-        let mut rect = begin_candidate(hdc, t, bounds, selected, &prefix, keys[i] + t.candidate_pad_x);
+        let mut rect = begin_candidate(hdc, t, bounds, selected, &prefix, key_width);
         if let Some(note) = note {
             draw_note(hdc, t, &mut rect, note, notes[i], selected);
         }
@@ -1118,14 +1111,14 @@ fn window_size(m: &UiMessage, t: &Theme, hdc: HDC, max_width: i32) -> (i32, i32)
     let mut width = 0;
     let mut height = t.window_pad;
     for (text, row, offset) in vertical_lines(m, t, hdc) {
+        height += row.gap_before(t);
         if row == Row::Footer {
-            height += t.footer_gap;
             width = width.max(footer_width(hdc, t, &text) - 2 * t.window_pad);
         } else {
             let extra = if let Row::Candidate { index, .. } = row {
                 let note = note_width(hdc, t, visible_note(&m.candidates[index]));
                 let gap = if note > 0 { t.note_gap } else { 0 };
-                2 * t.selection_pad_x + t.candidate_pad_x + t.key_pad_x + gap + note
+                2 * t.selection_pad_x + gap + note
             } else {
                 2 * row.inset(t)
             };
@@ -1133,8 +1126,7 @@ fn window_size(m: &UiMessage, t: &Theme, hdc: HDC, max_width: i32) -> (i32, i32)
         }
         height += row.height(t);
     }
-    let minimum = if m.candidates.is_empty() { 0 } else { t.min_width };
-    ((width + 2 * t.window_pad).max(minimum).min(max_width), height + t.window_pad)
+    ((width + 2 * t.window_pad).min(max_width), height + t.window_pad)
 }
 
 /// 候選窗可以用的字級（#396）：從要求的字級每次小 2，最小到標準；要求的字級不大於標準時只有它自己。
@@ -1159,7 +1151,7 @@ const ESTIMATE_SLACK_PERCENT: i64 = 3;
 
 /// 在字級表（由大到小）裡找放得進 work 的最大字級，回傳它的位置與量到的寬高；最小的一級放不下也用它。
 /// measure 量某個字級的候選窗（多排是不折行的自然寬度）。從 start（上一次縮到的那一級）開始量：
-/// 字型、列高與留白都照字級等比放大，候選窗的寬高也大約照比例變，所以照量到的寬高估其他字級，
+/// 字型與行高隨字級改變，固定留白使候選窗寬高只近似等比，因此先用量到的寬高估其他字級，
 /// 放得下就往大的估、放不下就往小的估，直接量估出來放得下的最大一級；估不下的字級不量。
 /// 量過放得下與放不下的字級夾出範圍，結果跟從最大一級一級一級往下量相同，通常量一兩次就好。
 fn search(sizes: &[u32], start: usize, work: (i32, i32), mut measure: impl FnMut(u32) -> (i32, i32)) -> (usize, (i32, i32)) {
@@ -1334,15 +1326,13 @@ unsafe fn paint_message(hdc: HDC, rc: RECT, message: Option<&UiMessage>, t: &The
         }
         let mut y = t.window_pad;
         for (text, kind, offset) in vertical_lines(m, t, hdc) {
-            if kind == Row::Footer {
-                y += t.footer_gap;
-            }
+            y += kind.gap_before(t);
             let row = kind.height(t);
             if let Row::Candidate { highlighted, index, ref prefix } = kind {
                 let bounds = RECT {
-                    left: rc.left + t.selection_margin,
+                    left: rc.left + t.window_pad,
                     top: y,
-                    right: rc.right - t.selection_margin,
+                    right: rc.right - t.window_pad,
                     bottom: y + row,
                 };
                 if highlighted {
@@ -1486,8 +1476,10 @@ unsafe fn click(hwnd: HWND, m: &UiMessage, size: u32, lparam: LPARAM) {
             .iter()
             .find(|cell| cell.contains(x, y))
             .map(|cell| cell.id)
+    } else if x >= t.window_pad && x < width - t.window_pad {
+        hit_candidate(m, y, t.window_pad, t.row, t.small_row, t.row_gap)
     } else {
-        hit_candidate(m, y, t.window_pad, t.row, t.small_row)
+        None
     };
     if let Some(id) = selected {
         let _ = PostMessageW(
@@ -1732,8 +1724,8 @@ mod tests {
                 let t = theme(dpi, size);
                 let column = prefix_width(hdc, &t, &"w".encode_utf16().collect::<Vec<_>>());
                 let offsets = |m: &UiMessage| vertical_lines(m, &t, hdc).filter(|(_, row, _)| matches!(row, Row::Candidate { .. })).map(|(_, _, x)| x).collect::<Vec<_>>();
-                assert_eq!(offsets(&narrow), [column + t.candidate_pad_x; 3], "同一頁有鍵標時，沒有鍵標的也對齊");
-                assert_eq!(offsets(&message("", "")), [t.candidate_pad_x; 3], "沒有鍵標時只保留候選字內距");
+                assert_eq!(offsets(&narrow), [column; 3], "同一頁有鍵標時，沒有鍵標的也對齊");
+                assert_eq!(offsets(&message("", "")), [0; 3], "沒有鍵標時只保留候選字內距");
                 assert_eq!(window_size(&narrow, &t, hdc, 4000), window_size(&wide, &t, hdc, 4000), "{dpi} DPI, {size}px");
             }
             ReleaseDC(None, hdc);
@@ -1841,7 +1833,7 @@ mod tests {
                         };
                         // 第一個候選的鍵標欄裡，整筆都是文字色的橫線就是「␣」的底。
                         let t = theme(dpi, size);
-                        let left = pad + t.selection_pad_x + t.key_pad_x;
+                        let left = pad + t.selection_pad_x;
                         let run = (pad..pad + first)
                             .map(|y| (left..left + space).filter(|x| pixels[(y * width + x) as usize] == ink).count())
                             .max();
@@ -1855,10 +1847,9 @@ mod tests {
         release_theme();
     }
 
-    // #396：候選字大小。標準（18）在各種 DPI 跟以前逐像素相同；放大時字型、列高、留白照比例放大，
-    // 候選窗跟著變大，直排的滑鼠命中與繪製的列一致。
+    // #396：放大字型時固定留白與圓角，直排的滑鼠命中與繪製的列一致。
     #[test]
-    fn candidate_size_scales_every_metric_and_keeps_standard_unchanged() {
+    fn candidate_size_keeps_padding_and_corners_fixed() {
         for dpi in [96u32, 120, 144, 168, 192, 288] {
             let before = |px: i32| (px * dpi as i32 + 48) / 96;
             for px in [4, 6, 8, 13, 18, 20, 26, 28] {
@@ -1867,7 +1858,8 @@ mod tests {
         }
         assert_eq!((scaled(18, 96, 24), scaled(18, 96, 32), scaled(18, 144, 32)), (24, 32, 48));
         let t = theme(96, 32);
-        assert_eq!((t.window_pad, t.row, t.small_row), (7, 51, 36));
+        assert_eq!((t.window_pad, t.row, t.small_row, t.row_gap), (4, 44, 36, 4));
+        assert_eq!((t.frame_radius, t.selection_pad_x, t.selection_pad_y, t.column_gap), (12, 8, 4, 4));
         drop(t);
         let standard = theme(144, STANDARD_FONT_SIZE);
         assert_eq!(standard.row, 42);
@@ -1899,15 +1891,20 @@ mod tests {
                 // 直排：每一列的命中範圍就是畫的那一列。
                 let first = t.window_pad + header_height(&m, t.small_row);
                 for i in 0..10 {
-                    let middle = first + t.row * i + t.row / 2;
-                    assert_eq!(hit_candidate(&m, middle, t.window_pad, t.row, t.small_row), Some(i as i64));
+                    let top = first + (t.row + t.row_gap) * i;
+                    let hit = |y| hit_candidate(&m, y, t.window_pad, t.row, t.small_row, t.row_gap);
+                    assert_eq!(hit(top), Some(i as i64));
+                    assert_eq!(hit(top + t.row - 1), Some(i as i64));
+                    assert_eq!(hit(top + t.row), None);
                 }
                 // 多排：格子高度容得下候選與折行的附註，格子之間不重疊。
                 let grid = UiMessage { columns: 5, ..m.clone() };
                 let (gw, gh) = window_size(&grid, &t, hdc, 4000);
                 let cells = grid_layout(&grid, gw, &t, hdc).cells;
-                let row = cells[0].height;
-                assert!(row >= t.row && gh >= 2 * row + 2 * t.window_pad, "{size}: 多排 {gw}x{gh}，列高 {row}");
+                let bottom = cells[0].top + cells[0].height;
+                assert_eq!(cells[5].top, bottom + t.column_gap);
+                assert!(cells.iter().all(|cell| !cell.contains(cells[0].left, bottom)));
+                assert_eq!(gh, cells[5].top + cells[5].height + t.footer_gap + t.small_row + t.window_pad);
                 for (i, a) in cells.iter().enumerate() {
                     assert!(a.left + a.width <= gw && a.top + a.height <= gh, "{size}: 格子在視窗內");
                     for b in &cells[i + 1..] {
@@ -2034,7 +2031,7 @@ mod tests {
             ("直排提示", UiMessage { notice: notice.into(), ..base.clone() }),
             ("多排提示", UiMessage { columns: 5, notice: notice.into(), ..base.clone() }),
             ("大", UiMessage { columns: 5, font_size: 24, ..base.clone() }),
-            // 標準字級只有一級可選：寬高跟改前逐一相同（繪製也就逐像素相同）。
+            // 標準字級只有一級可選。
             ("標準直排", UiMessage { font_size: 0, ..base.clone() }),
             ("標準多排", UiMessage { columns: 5, font_size: 0, ..base.clone() }),
             ("標準橫排", UiMessage { columns: 10, font_size: 0, ..base.clone() }),
