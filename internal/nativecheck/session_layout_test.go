@@ -16,26 +16,26 @@ func (s *touchProbe) state(name string) string {
 	return s.query("observe\t" + name + "\t")
 }
 
-func TestETenDisablesMixedInput(t *testing.T) {
+func TestETenMixedInputEnabled(t *testing.T) {
 	s := openProbe(t, sessiontest.ETen, "s\t1\t2")
 
-	s.typeKeys("xo3")
-	if s.state("latin") != "" {
-		t.Fatalf("倚天排列不走混打暫存：%q", s.state("latin"))
+	s.typeKeys("xo")
+	if s.state("latin") != "xo" {
+		t.Fatalf("倚天排列走混打暫存：%q", s.state("latin"))
 	}
-	// 混打停用：注音打完後空白照一般注音模式開候選，不插入空白。
-	if snap := s.key(" "); snap.Candidates == nil || snap.Text() != "我" {
-		t.Fatalf("倚天下混打停用，空白開候選：%+v", snap)
+	s.typeKeys("3")
+	// 混打照常（#158）：空白輸入空白，選字改按 ↓。
+	if snap := s.key(" "); snap.Candidates != nil || snap.Text() != "我 " {
+		t.Fatalf("倚天混打，空白輸入空白：%+v", snap)
 	}
 	s.key(proto.KeyEscape)
-	// 英文字母照注音解讀，不當英文單字暫存。
 	s = openProbe(t, sessiontest.ETen, "s\t1\t2")
 
-	if snap := s.typeKeys("/4"); snap.Text() != "是" || s.state("latin") != "" {
-		t.Fatalf("倚天下混打停用，/4 是「是」：%+v", snap)
+	if snap := s.typeKeys("/4"); snap.Text() != "是" {
+		t.Fatalf("倚天混打，/4 是「是」：%+v", snap)
 	}
-	if s.state("mixed") != "0" {
-		t.Fatal("倚天排列下 mixedInput() 應為 false")
+	if s.state("mixed") != "1" {
+		t.Fatal("倚天排列下 mixedInput() 應為 true")
 	}
 }
 
@@ -101,7 +101,7 @@ func TestHsuAmbiguousKeyFollowsContext(t *testing.T) {
 }
 
 // 許氏沒有標點以外的數字鍵：沒在組字時數字、- / 交還應用程式；, . ; 打「，。；」，' \ 是頓號，= 照舊開 Emoji 選單。
-// 中英混打設定開著也停用（同倚天），空白在沒有注音時照舊交還應用程式。
+// 許氏排列即使開啟中英混打也不生效，空白在沒有注音時照舊交還應用程式。
 func TestHsuIdleKeysAndPunct(t *testing.T) {
 	s := openProbe(t, sessiontest.Hsu, "s\t2\t2")
 	for _, k := range []string{"1", "3", "4", "6", "7", "0", "-", "/", " ", "A"} {

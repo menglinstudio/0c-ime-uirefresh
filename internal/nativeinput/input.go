@@ -26,15 +26,17 @@ type Options struct {
 	Replay                                                    bool
 	Layout, SelectionKeys                                     string
 	Kind                                                      string `json:",omitempty"` // quick 速成、cangjie 倉頡、array 行列、dayi 大易，資料包要有同名的 .bin，不能指定個人檔。空字串是注音
-	CandidateColumns                                          int
+	CandidateColumns, CandidateRows                           int
 	CandidateBeforeCursor                                     bool
 	FuzzySelect, FuzzyAuto                                    uint
 	MixedInput, EnglishAutocomplete, Toneless                 bool
 	NineSegment, MixedWithToneless, Abbreviation              bool
 	DisableEmoji, HideEquals                                  bool
 	EscKeepComposition, SpaceInsertsSpace, AdvanceAfterSelect bool
-	ChineseCompletionOff, RightAcceptsRewrite                 bool
+	AutoCandidates, ChineseCompletionOff, RightAcceptsRewrite bool
 	CtrlPunct, ShiftSymbolHalfwidth, AllSymbolsHalfwidth      bool
+	HalfwidthBackslash, HalfwidthUnderscore                   bool
+	HalfwidthDoubleQuote                                      bool
 	CJKLatinSpace, CJKDigitSpace, ZhuyinErrorHint             bool
 	NoLearning, CapsLockEnglish, OutputSimplified             bool
 }

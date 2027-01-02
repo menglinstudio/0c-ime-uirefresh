@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import Foundation
 
 var client = TextClient()
@@ -161,6 +162,110 @@ for (steps, want) in nativeCases {
     let capsOnHint = hints.count == steps.count && hints[capsOnIndex] == "英"
     nativeOK = nativeOK && capsOnHint && hints.last == want && (result["zhuyin_after"] as? Bool) == (want == "中")
 }
+
+// #477：上面 native 引擎沒有開選項，含 Caps 開著按 Shift 切回注音，都不能碰系統鎖定。
+var unlockCases = ["opt_out": SystemCapsLock.attempts == 0]
+ControllerTestHost.socketPath = CommandLine.arguments[1]
+client = TextClient()
+controller = LingxiInputController(client: client)
+SystemCapsLock.isOn = true
+capsHeld = true
+capsChanged(true)
+controller.deactivateServer(client)
+controller.activateServer(client)
+controller.setValue(InputKind.zhuyin.mode, forTag: Int(kTextServiceInputModePropertyTag), client: client)
+unlockCases["focus"] = !input(caps: true) && SystemCapsLock.attempts == 0
+CandidatePanel.hints = []
+shiftTap(virtualKey: 56)
+unlockCases["manual"] = !SystemCapsLock.isOn && SystemCapsLock.attempts == 1
+// 已送出但晚到的舊 Caps 旗標與大寫字母，不能把剛切回來的注音再切成英文。
+capsChanged(true)
+func unlockKey(_ text: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
+                                isARepeat: false, keyCode: code)!
+    _ = controller.handle(event, client: client)
+}
+unlockKey("J", 38, .capsLock)
+capsHeld = false
+capsChanged(false)
+unlockKey("i", 34)
+unlockKey("3", 20)
+unlockKey("\r", 36)
+unlockCases["echo"] = client.inserted == ["我"] && CandidatePanel.hints == ["中"]
+// 真正再開一次 Caps，以英文本來就是手動切換的情形測試。拒絕解除時不改外殼的鎖定判斷、不重試。
+shiftTap()
+unlockCases["to_english"] = SystemCapsLock.attempts == 1 && CandidatePanel.hints.last == "英"
+SystemCapsLock.isOn = true
+SystemCapsLock.deny = true
+capsHeld = true
+capsChanged(true)
+shiftTap()
+let denied = SystemCapsLock.isOn && SystemCapsLock.attempts == 2 && CandidatePanel.hints.last == "中"
+unlockCases["denied"] = denied && input(caps: true) && SystemCapsLock.attempts == 2
+SystemCapsLock.deny = false
+shiftTap()
+unlockCases["locked_to_english"] = SystemCapsLock.isOn && SystemCapsLock.attempts == 2 && CandidatePanel.hints.last == "英"
+shiftTap(virtualKey: 0) // 遠端的 Shift 也能切回注音（#308）
+unlockCases["remote"] = !SystemCapsLock.isOn && SystemCapsLock.attempts == 3 && CandidatePanel.hints.last == "中"
+controller.inputControllerWillClose()
+capsHeld = false
+ControllerTestHost.socketPath = CommandLine.arguments[5]
+
+// #156：主鍵盤的鍵碼不連續，左右 Shift 還會帶鍵盤裝置自己的旗標。
+let numberCodes: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25, 29]
+for (code, digit) in zip(numberCodes, "1234567890") {
+    precondition(KeyMapping.previewDigit(code: code, modifiers: [.shift]) == String(digit))
+    precondition(KeyMapping.previewDigit(code: code, modifiers: []) == nil)
+}
+precondition(KeyMapping.previewDigit(code: 19, modifiers: [.shift, NSEvent.ModifierFlags(rawValue: 0x02)]) == "2")
+for modifier: NSEvent.ModifierFlags in [.command, .control, .option, .function, .capsLock, .numericPad] {
+    precondition(KeyMapping.previewDigit(code: 19, modifiers: [.shift, modifier]) == nil)
+}
+for code in KeyMapping.keypadCodes {
+    precondition(KeyMapping.previewDigit(code: code, modifiers: [.shift]) == nil)
+}
+let secondPage = try JSONDecoder().decode(Snapshot.self, from: Data(#"{"handled":true,"cursor":{"utf16":1},"mode":"zhuyin","candidates":{"items":[{"id":17,"text":"景","key":"1"},{"id":23,"text":"警","key":"2"}],"page":1,"pages":2,"highlight":-1,"preview":true}}"#.utf8))
+let selection = secondPage.previewSelection("2")
+precondition(selection?.type == "select" && selection?.index == 23 && selection?.key == nil)
+precondition(secondPage.previewSelection("3") == nil)
+
+// #156：實體 Shift＋2 要選第 2 項，事件的字元刻意給「!」。在 App 回呼裡連按「3」和 Shift＋2
+// 時，前者重播後才會出現預覽，後者要用那一頁選字。
+func previewSelection(reentrant: Bool) -> Bool {
+    let host = TextClient()
+    let input = LingxiInputController(client: host)
+    defer { input.inputControllerWillClose() }
+    func key(_ text: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                                    windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
+                                    isARepeat: false, keyCode: code)!
+        _ = input.handle(event, client: host)
+    }
+    key("r", 15)
+    key("u", 32)
+    if reentrant {
+        host.onNextMarked = {
+            key("3", 20)
+            key("!", 19, [.shift])
+        }
+    }
+    key("/", 44)
+    if reentrant {
+        let deadline = Date(timeIntervalSinceNow: 1)
+        while host.marked != "警" && Date() < deadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+    } else {
+        key("3", 20)
+        guard let list = CandidatePanel.shown?.candidates, list.preview == true,
+              list.items.first(where: { $0.key == "2" })?.text == "警" else { return false }
+        key("!", 19, [.shift])
+    }
+    return host.marked == "警" && host.inserted.isEmpty && CandidatePanel.shown?.candidates == nil
+}
+let previewDirect = previewSelection(reentrant: false)
+let previewQueued = previewSelection(reentrant: true)
 
 // #84：模擬 Chrome 裡每次 input 事件把輸入框 blur／focus 的欄位。組字一交給它就被結束、留成文字（殘字），
 // App 隨即要求結束組字；插入文字後同樣再要求一次。真正的控制器與引擎，只有 App 是替身。
@@ -375,6 +480,7 @@ office.controller = controller
 CandidatePanel.candidates = []
 office.key("`", code: 50)
 let menuMarked = office.marked
+precondition(CandidatePanel.shown?.previewSelection("2") == nil, "一般候選不攔 Shift＋數字")
 office.key(down, code: 125, named: true)
 office.key(down, code: 125, named: true)
 let highlightAfterDown = CandidatePanel.candidates.last?.highlight
@@ -568,13 +674,82 @@ digitCases = ["after_digit": afterDigit, "composing": composingKey, "after_click
               "selection": withSelection, "unreadable": unreadable, "caps_english": capsEnglish, "caps_not_read": capsNotRead,
               "shift_not_read": shiftNotRead, "shift_back_read": shiftBackRead, "reads": caret.reads]
 
-let passed = capsOK && compositionOK && coldOK && englishHintOK && chineseHintOK && coldHintOK && nativeOK && floatingOK && officeOK &&
-    simplifiedSwitchOK && digitBeforeOK
-let output: [String: Any] = ["passed": passed, "floating": floatingOK, "floating_cases": floatingResult,
+// 終端機裡安全輸入開著時按鍵原樣交給 App（#30）。每次切過來的第一個被擋的鍵在游標旁說明原因，之後的鍵不重複、也不收掉它；
+// 放掉後照常組字並收掉提示。次數一次提示記一次，不逐鍵計數（可能是密碼）。使用者自己開著終端機的「安全鍵盤輸入」時不提示。
+ControllerTestHost.socketPath = CommandLine.arguments[1]
+let entryEnabled = SecureInputPolicy.entryEnabled
+SecureInputPolicy.entryEnabled = { _ in false }
+func secureKey(_ modifiers: NSEvent.ModifierFlags = []) -> Bool {
+    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0,
+                                 context: nil, characters: "5", charactersIgnoringModifiers: "5", isARepeat: false, keyCode: 23)!
+    return controller.handle(event, client: client)
+}
+func secureScenario(_ bundle: String?) {
+    controller.inputControllerWillClose()
+    ControllerTestHost.secureInput = false
+    client = TextClient()
+    client.bundle = bundle
+    controller = LingxiInputController(client: client)
+    controller.activateServer(client)
+    CandidatePanel.hints = []
+    CandidatePanel.hintShown = nil
+    ShellStats.shared.secureNotices = 0
+}
+let notice = SecureInputPolicy.notice
+secureScenario("com.apple.Terminal")
+let secureComposing = secureKey() && !client.marked.isEmpty
+let secureVisible = client.marked
+ControllerTestHost.secureInput = true
+let shortcutQuiet = !secureKey(.command) && CandidatePanel.hints.isEmpty && ShellStats.shared.secureNotices == 0 &&
+    client.inserted == [secureVisible]
+let firstBlocked = !secureKey() && CandidatePanel.hints == [notice] && CandidatePanel.hintShown == notice
+let secondBlocked = !secureKey() && CandidatePanel.hints == [notice] && CandidatePanel.hintShown == notice &&
+    ShellStats.shared.secureNotices == 1 && client.inserted == [secureVisible] && client.marked.isEmpty
+ControllerTestHost.secureInput = false
+let secureReleased = secureKey() && !client.marked.isEmpty && CandidatePanel.hintShown == nil
+ControllerTestHost.secureInput = true
+let blockedAgain = !secureKey() && CandidatePanel.hints == [notice, notice]
+controller.deactivateServer(client)
+let hiddenOnLeave = CandidatePanel.hintShown == nil
+controller.activateServer(client)
+let warnedPerActivation = !secureKey() && CandidatePanel.hints == [notice, notice, notice]
+secureScenario("com.apple.Terminal")
+SecureInputPolicy.entryEnabled = { $0 == "com.apple.Terminal" }
+ControllerTestHost.secureInput = true
+let ownEntryQuiet = !secureKey() && CandidatePanel.hints.isEmpty && ShellStats.shared.secureNotices == 0
+SecureInputPolicy.entryEnabled = { _ in false }
+secureScenario("com.apple.TextEdit") // 一般 App 不受別的程式的安全輸入影響（#71）
+ControllerTestHost.secureInput = true
+let ordinaryApp = secureKey() && !client.marked.isEmpty && CandidatePanel.hints.isEmpty && ShellStats.shared.secureNotices == 0
+secureScenario(nil)
+ControllerTestHost.secureInput = true
+let keysBeforeBypass = ShellStats.shared.keys
+let unknownClient = !secureKey() && client.marked.isEmpty && CandidatePanel.hints.isEmpty
+// 同一次啟用期間，客戶端有可能到下一鍵才查得到。第一鍵不能耗掉提示機會。
+client.bundle = "com.apple.Terminal"
+let lateBundle = !secureKey() && CandidatePanel.hints == [notice] && CandidatePanel.hintShown == notice &&
+    !secureKey() && CandidatePanel.hints == [notice] && ShellStats.shared.secureNotices == 1 && client.marked.isEmpty
+let bypassNotCounted = ShellStats.shared.keys == keysBeforeBypass
+ControllerTestHost.secureInput = false
+let countedAfterRelease = secureKey() && ShellStats.shared.keys == keysBeforeBypass + 1
+controller.inputControllerWillClose()
+SecureInputPolicy.entryEnabled = entryEnabled
+let secureCases: [String: Bool] = ["composing": secureComposing, "shortcut_quiet": shortcutQuiet, "first_blocked": firstBlocked,
+                                   "second_blocked": secondBlocked, "released": secureReleased, "blocked_again": blockedAgain,
+                                   "hidden_on_leave": hiddenOnLeave, "once_per_activation": warnedPerActivation,
+                                   "own_entry_quiet": ownEntryQuiet, "ordinary_app": ordinaryApp, "unknown_client": unknownClient,
+                                   "late_bundle": lateBundle, "bypass_not_counted": bypassNotCounted,
+                                   "counted_after_release": countedAfterRelease]
+let secureOK = secureCases.values.allSatisfy { $0 }
+
+let passed = previewDirect && previewQueued && secureOK && capsOK && compositionOK && coldOK && englishHintOK && chineseHintOK && coldHintOK && nativeOK && floatingOK && officeOK &&
+    simplifiedSwitchOK && digitBeforeOK && unlockCases.values.allSatisfy { $0 }
+let output: [String: Any] = ["passed": passed, "preview_direct": previewDirect, "preview_queued": previewQueued,
+                          "secure_notice": secureOK, "secure_notice_cases": secureCases, "floating": floatingOK, "floating_cases": floatingResult,
                           "digit_before": digitBeforeOK, "digit_before_cases": digitCases,
                           "simplified_switch_composing": simplifiedSwitchOK, "simplified_switch_cases": simplifiedSwitchResult,
                           "symbol_menu_office": officeOK, "symbol_menu_cases": officeResult,
-                          "caps_recovery": capsOK, "composition_preserved_once": compositionOK,
+                          "caps_recovery": capsOK, "composition_preserved_once": compositionOK, "caps_unlock": unlockCases,
                           "native_caps_restore": nativeOK, "native_cases": nativeResults,
                           "cold_queue": coldOK, "timeout_seconds": elapsed, "steps": results,
                           "english_hints": englishHints, "chinese_hints": chineseHints,

@@ -553,7 +553,9 @@ unsafe fn draw_prefix(hdc: HDC, x: i32, top: i32, t: &Theme, selected: bool, pre
 fn page_line(m: &UiMessage) -> Vec<u16> {
     let pages = m.pages.max(1);
     let mut line = format!("{}/{} 頁", m.page.clamp(1, pages), pages);
-    let hint = if m.auto_listed {
+    let hint = if m.preview {
+        if pages > 1 { "PgUp/PgDn 翻頁" } else { "" }
+    } else if m.auto_listed {
         if pages > 1 { "空白鍵翻頁" } else { "" }
     } else if m.columns > 1 && m.candidates.len() > m.columns {
         "↑ ↓ ← → 移動　　PgUp/PgDn 翻頁"
@@ -577,8 +579,6 @@ fn visible_note(c: &UiCandidate) -> Option<&str> {
         note => Some(note),
     }
 }
-
-/// 鍵標、候選文字、右側單行附註分開量測。
 
 /// 鍵標和候選分開繪製，彩色 Emoji 也沿用一般鍵標的字型及顏色。
 fn grid_texts(i: usize, c: &UiCandidate) -> (Vec<u16>, Vec<u16>, Option<&str>) {
@@ -1146,6 +1146,11 @@ fn ladder(requested: u32) -> Vec<u32> {
     sizes
 }
 
+/// 一頁超過這個數只有四排以上的多排（#474）。它在小螢幕、高縮放比例時可能連標準字級都比工作區高，
+/// 再往下縮到 TALL_GRID_FONT_SIZE，不讓最後一排和頁尾被裁掉。
+const SHORT_PAGE: usize = 10;
+const TALL_GRID_FONT_SIZE: u32 = 12;
+
 /// 照比例估寬高時多給的餘裕（百分比）：文字寬度、字型高度逐字四捨五入，實際寬高跟等比估計會差一點；
 /// 估計只用來決定先量哪一級、哪一級不必量，差一點時寧可多量一次，不要漏掉放得下的字級。
 const ESTIMATE_SLACK_PERCENT: i64 = 3;
@@ -1189,6 +1194,7 @@ fn search(sizes: &[u32], start: usize, work: (i32, i32), mut measure: impl FnMut
 /// 2 像素重新量，最小到標準，不讓最後幾個候選或頁碼被裁掉。回傳實際用的字級與候選窗寬高。
 /// 多排的寬度在 window_size 裡限制在工作區內、放不下就在格子裡折行（標準字級照舊）；放大的字級要先縮小，
 /// 不能把「7. ㄏㄠˇ」這種候選折成兩行、整排跟著變高，所以多排用不限寬度量出的寬度判斷放不放得下。
+/// 四排以上比工作區高時再縮到標準以下（SHORT_PAGE）。
 /// start 是上一次縮到的字級（FitMemo），從那裡開始量；結果跟從要求的字級一級一級縮下來相同。
 fn fit(m: &UiMessage, dpi: u32, hdc: HDC, work: (i32, i32), start: Option<u32>) -> (u32, i32, i32) {
     let sizes = ladder(font_size(m));
@@ -1197,11 +1203,15 @@ fn fit(m: &UiMessage, dpi: u32, hdc: HDC, work: (i32, i32), start: Option<u32>) 
     let size = sizes[at];
     // 縮到最小還是比工作區寬（標準字級的橫排在窄螢幕上）：多排照舊限制在工作區寬、在格子裡折行。
     // 放得下時不限寬度量出的就是實際的寬高（工作區寬的上限沒有作用），不必再量。
-    if natural.0 > work.0 && uses_grid(m) {
-        let (width, height) = window_size(m, &theme(dpi, size), hdc, work.0);
-        return (size, width, height);
+    let (mut size, mut width, mut height) = (size, natural.0, natural.1);
+    if width > work.0 && uses_grid(m) {
+        (width, height) = window_size(m, &theme(dpi, size), hdc, work.0);
     }
-    (size, natural.0, natural.1)
+    while m.candidates.len() > SHORT_PAGE && height > work.1 && size > TALL_GRID_FONT_SIZE {
+        size -= 2;
+        (width, height) = window_size(m, &theme(dpi, size), hdc, work.0);
+    }
+    (size, width, height)
 }
 
 /// present 的量測：上一次的 memo 跟這次的要求字級、DPI、工作區都相同時，從上一次縮到的字級開始找（fit）。
@@ -1583,6 +1593,29 @@ mod tests {
     }
 
     #[test]
+    fn preview_candidates_do_not_offer_arrow_navigation() {
+        let mut m = UiMessage { preview: true, page: 1, pages: 3, ..Default::default() };
+        assert_eq!(String::from_utf16(&page_line(&m)).unwrap(), "1/3 頁　　PgUp/PgDn 翻頁");
+        m.pages = 1;
+        assert_eq!(String::from_utf16(&page_line(&m)).unwrap(), "1/1 頁");
+    }
+
+    #[test]
+    fn revising_candidates_hide_j_and_k() {
+        let text = |m: &UiMessage| lines(m).last().map(|(line, _)| String::from_utf16(line).unwrap());
+        let mut m = UiMessage {
+            candidates: vec![UiCandidate { id: 1, text: "是".into(), ..Default::default() }],
+            step_keys: true,
+            page: 1,
+            pages: 3,
+            ..Default::default()
+        };
+        assert_eq!(text(&m).unwrap(), "1/3 頁　　← → 翻頁");
+        m.pages = 1;
+        assert_eq!(text(&m).unwrap(), "1/1 頁");
+    }
+
+    #[test]
     fn notice_is_the_first_row_and_expires_on_its_own() {
         let m = UiMessage {
             show: true,
@@ -1897,6 +1930,35 @@ mod tests {
             assert_eq!(fit(&UiMessage { font_size: 32, ..m.clone() }, 96, hdc, work, None).0, 32, "放得下就不縮");
             let wide = UiMessage { columns: 10, ..m.clone() };
             assert_eq!(fit(&wide, 288, hdc, work, None).0, STANDARD_FONT_SIZE, "標準字級不再縮小");
+            ReleaseDC(None, hdc);
+        }
+        release_theme();
+    }
+
+    #[test]
+    fn tall_grids_shrink_below_the_standard_size_to_fit_small_screens() {
+        // #474：六排、每格附註折成兩行，在 1366×768、150% 的工作區（扣掉工作列）裡也要看得到最後一排和頁尾。
+        let tall = |rows: usize| UiMessage {
+            candidates: (0..rows * 5)
+                .map(|i| UiCandidate { id: i as i64, text: "主事".into(), note: "近音 ㄓㄨˇ ㄕˋ".into(), key: Some(String::new()) })
+                .collect(),
+            columns: 5,
+            page: 1,
+            pages: 3,
+            title: "修改「主事」 · Tab 切換詞長".into(),
+            step_keys: true,
+            ..Default::default()
+        };
+        unsafe {
+            let hdc = GetDC(None);
+            for (dpi, work) in [(144, (1366, 696)), (192, (1366, 672)), (96, (1366, 728))] {
+                for rows in [2, 4, 6] {
+                    let (size, w, h) = fit(&tall(rows), dpi, hdc, work, None);
+                    println!("{rows} 排 {dpi} dpi：字級 {size}，{w}x{h}，工作區 {work:?}");
+                    assert!(rows == 2 || h <= work.1, "{rows} 排 {dpi} dpi：{h} 超出 {}", work.1);
+                    assert!(rows > 2 || size == STANDARD_FONT_SIZE, "兩排照舊不縮");
+                }
+            }
             ReleaseDC(None, hdc);
         }
         release_theme();

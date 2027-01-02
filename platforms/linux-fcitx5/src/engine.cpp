@@ -35,9 +35,15 @@
 #include "panel.h"
 #include "update_guard.h"
 #include "session.h"
+#if defined(ZC_FLATPAK) && ZC_FLATPAK
+#include "tray-icons.h"
+#endif
 #include "shift.h"
 #include "context.h"
 #include "product.h"
+#ifndef ZC_PRODUCT_ZIGEN
+#include "../../../cmd/0c-server/native/x11_caps.h"
+#endif
 
 namespace {
 
@@ -66,11 +72,13 @@ class ZuinState : public fcitx::InputContextProperty {
 public:
     ZuinState(zuin::Client &client, zuin::Trace &trace, bool contextEnabled) : session(client, &trace, contextEnabled) {}
     zuin::Session session;
+    zuin::PreviewKeys previewKeys;
     zuin::ShiftTap rightShift, leftShift;
     bool leftShiftOwned = false; // 這次左 Shift 按下時設定為開啟，由外殼處理到放開為止
     int leftShiftTapMs = 300;    // 這次左 Shift 按下時引擎回報的單按門檻
     zuin::DocumentContext context;
     bool active = false;
+    bool justUnlocked = false; // XKB 已解除，排隊中的舊按鍵仍可能帶 Lock（#477）
     bool kindWarned = false; // 這次切過來已經提示過「無法使用」
     bool shownEnglish = false; // 狀態區（中／英圖示）最近一次畫的模式
 };
@@ -198,6 +206,24 @@ fcitx::TextFormatFlags styleOf(const zuin::PreeditStyle &look) {
     return flags;
 }
 
+#ifndef ZC_PRODUCT_ZIGEN
+bool localX11(fcitx::InputContext *ic) {
+    if (!ic->hasFocus() || !zc_x11_local()) { return false; }
+    const auto &display = ic->display();
+    return display.empty() || display == "x11:" || display == std::string("x11:") + std::getenv("DISPLAY");
+}
+
+// Fcitx5 的 Other 也用於跨欄位同步；FocusIn、密碼欄位切換和重載群組都不能當成主動改選。
+bool selectedByUser(const fcitx::InputContextEvent &event, const fcitx::InputMethodEntry &entry) {
+    if (event.type() != fcitx::EventType::InputContextSwitchInputMethod) { return false; }
+    const auto &change = static_cast<const fcitx::InputContextSwitchInputMethodEvent &>(event);
+    if (change.oldInputMethod().empty() || change.oldInputMethod() == entry.uniqueName()) { return false; }
+    using R = fcitx::InputMethodSwitchedReason;
+    const auto reason = change.reason();
+    return reason == R::Trigger || reason == R::AltTrigger || reason == R::Activate || reason == R::Enumerate;
+}
+#endif
+
 class ZuinEngine : public fcitx::InputMethodEngineV2 {
 public:
     explicit ZuinEngine(fcitx::Instance *instance)
@@ -294,7 +320,8 @@ public:
             const bool capsKey = event.key().sym() == FcitxKey_Caps_Lock;
             const bool locked = event.rawKey().states().test(fcitx::KeyState::CapsLock);
             const bool on = capsKey ? !locked : locked;
-            if (session.capsNeedsSync(on, !capsKey)) {
+            if (!locked || capsKey) { s->justUnlocked = false; }
+            if (!s->justUnlocked && session.capsNeedsSync(on, !capsKey)) {
                 s->context.clear(); syncContext(ic);
                 const bool before = s->shownEnglish;
                 auto snap = session.capsLock(on);
@@ -328,7 +355,12 @@ public:
             }
         }
         std::string key = toKey(typed);
-        if (key.empty()) {
+        const bool shiftOnly = raw.test(fcitx::KeyState::Shift) &&
+            !raw.testAny(fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt, fcitx::KeyState::Super,
+                                          fcitx::KeyState::Hyper, fcitx::KeyState::Mod5, fcitx::KeyState::Super2,
+                                          fcitx::KeyState::Hyper2, fcitx::KeyState::Meta});
+        const int previewId = s->previewKeys.match(event.rawKey().code(), shiftOnly);
+        if (key.empty() && previewId < 0) {
             session.bypassed();
             std::string boundary;
             switch (event.key().sym()) {
@@ -365,7 +397,8 @@ public:
         key = zuin::styleKey(key, event.rawKey().states().test(fcitx::KeyState::Shift), [&] { return session.styleShiftSpace(); });
         key = zuin::vocabKey(key, event.rawKey().states().test(fcitx::KeyState::Shift), [&] { return session.vocabKeys(); });
         syncContext(ic);
-        zuin::Snapshot snap = session.key(key);
+        zuin::Snapshot snap = previewId >= 0 ? session.handle({{"type", "select"}, {"index", previewId}})
+                                             : session.key(key);
         if (snap.reconnected || !snap.handled || !snap.ok) { s->context.clear(); }
         if (!snap.ok) { // server 不可用：放行按鍵，不得卡住應用程式
             if (session.kindUnavailable()) {
@@ -396,7 +429,12 @@ public:
     }
 
     std::string subModeIconImpl(const fcitx::InputMethodEntry &entry, fcitx::InputContext &ic) override {
-        return state(&ic)->session.english() ? ZC_PRODUCT_ENGLISH_ICON : iconOf(entry);
+        auto icon = state(&ic)->session.english() ? ZC_PRODUCT_ENGLISH_ICON : iconOf(entry);
+#if defined(ZC_FLATPAK) && ZC_FLATPAK
+        return trayIcons_.resolve(icon);
+#else
+        return icon;
+#endif
     }
 
     // GNOME Kimpanel always prefers a nonempty label= hint over the supplied icon.
@@ -421,7 +459,16 @@ public:
         s->active = true; s->context.clear();
         s->session.setKind(kindOf(entry)); s->kindWarned = false;
         syncContext(ic);
-        auto snap = s->session.activate();
+        s->justUnlocked = false;
+        bool selected = false;
+#ifndef ZC_PRODUCT_ZIGEN
+        // 沒有連線且大寫沒開時，不為了查選項啟動引擎。
+        selected = selectedByUser(event, entry) && localX11(ic) && (client_.connected() || zc_x11_caps(false));
+#endif
+        auto snap = s->session.activate(selected);
+#ifndef ZC_PRODUCT_ZIGEN
+        if (selected) { s->justUnlocked = s->session.clearCapsAfterSwitch(snap, zc_x11_caps_off); }
+#endif
         if (snap.ok) { render(ic, snap); }
         placeActions(ic);
         if (std::chrono::steady_clock::now() - refreshed_ > std::chrono::minutes(1)) { runUpdater({}); }
@@ -462,6 +509,9 @@ public:
     }
 
 private:
+#if defined(ZC_FLATPAK) && ZC_FLATPAK
+    ZeroCTrayIcons trayIcons_;
+#endif
     static int64_t nowMs() {
         return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
@@ -476,6 +526,12 @@ private:
         s->context.clear(); syncContext(ic);
         auto snap = s->session.toggle();
         if (!snap.ok) { return; }
+#ifndef ZC_PRODUCT_ZIGEN
+        // 第一鍵就是 Shift 時外殼還不知道起始模式，以這次切換的目標為準（#477）。
+        if (localX11(ic)) {
+            s->justUnlocked = s->session.clearCapsAfterSwitch(snap, zc_x11_caps_off);
+        }
+#endif
         render(ic, snap);
         s->shownEnglish = s->session.english();
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
@@ -540,6 +596,7 @@ private:
     }
 
     void clear(fcitx::InputContext *ic) {
+        state(ic)->previewKeys.update({});
         ic->inputPanel().reset();
         ic->updatePreedit();
         ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
@@ -603,6 +660,7 @@ private:
         const auto aux = zuin::panelAux(snap, clientPreedit); // 通知、Tab 補全、候選標題與頁碼
         if (!aux.up.empty()) { panel.setAuxUp(fcitx::Text(aux.up)); }
         if (!aux.down.empty()) { panel.setAuxDown(fcitx::Text(aux.down)); }
+        state(ic)->previewKeys.update(snap);
         if (!snap.candidates.empty()) {
             auto list = std::make_unique<fcitx::CommonCandidateList>();
             const bool horizontal = snap.columns > 5;

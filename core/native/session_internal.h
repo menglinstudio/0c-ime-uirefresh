@@ -167,7 +167,7 @@ struct zc_session {
     bool root_choosing; // 按過空白，正在同碼的字裡選
     bool root_quick; // 列出的是行列的簡碼
     zc_syllable root_recalled; // 用 * 查到的字的碼，字送出後提示
-    bool passive_menu; // 收字後自動列出的候選，只接數字與翻頁鍵，其他鍵照常打字
+    bool passive_menu; // 組字時自動列出的候選，除選字與翻頁鍵外照常打字
     size_t split; // 多字詞後接單字清單的起點
     bool before;
     unsigned display_columns;
@@ -191,6 +191,13 @@ bool zc_accept_repair(zc_session *s);
 bool zc_undo_repair(zc_session *s);
 void zc_forget_repair(zc_session *s);
 bool zc_ms_raw(char key);
+
+// 單鍵設定與「所有符號鍵打半形」共用組字與閒置放行規則。只看實際按出的字元，' 仍可用於切字或倚天的 ㄘ。
+static inline bool zc_keycap_halfwidth(const zc_options *o, char key) {
+    return o->all_symbols_halfwidth || (key=='\\' && o->halfwidth_backslash) ||
+           (key=='_' && o->halfwidth_underscore) || (key=='"' && o->halfwidth_double_quote);
+}
+
 bool zc_change_segmentation(zc_session *s);
 bool zc_lock_word(zc_session *s, size_t at, size_t length, const char *word, zc_source source);
 void zc_cut_tail(zc_session *s, size_t start);

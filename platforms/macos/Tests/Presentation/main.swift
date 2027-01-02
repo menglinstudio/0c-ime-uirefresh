@@ -154,10 +154,15 @@ let edited = #"{"items":[{"id":1,"text":"想","key":"1"}],"page":0,"pages":3,"hi
 func autoListed(pages: Int) -> String {
     #"{"items":[{"id":1,"text":"景","key":"1"}],"page":0,"pages":\#(pages),"highlight":-1,"auto_listed":true}"#
 }
+func preview(pages: Int) -> String {
+    #"{"items":[{"id":0,"text":"景","key":"1"}],"page":0,"pages":\#(pages),"highlight":-1,"preview":true,"title":"Shift＋數字選字 · Esc 收起"}"#
+}
 for points: CGFloat in [CandidateSize.standard, 24, 32] {
     CandidateSize.fontSize = points
     for (candidates, want) in [(edited, ["1/3 頁　　← → 翻頁"]),
-                               (autoListed(pages: 3), ["1/3 頁　　空白鍵翻頁"])] {
+                               (autoListed(pages: 3), ["1/3 頁　　空白鍵翻頁"]),
+                               (preview(pages: 3), ["Shift＋數字選字 · Esc 收起", "1/3 頁　　PgUp/PgDn 翻頁"]),
+                               (preview(pages: 1), ["Shift＋數字選字 · Esc 收起", "1/1 頁"])] {
         let lines = hintLines(candidates)
         precondition(lines.map(\.stringValue) == want, "title and footer: \(lines.map(\.stringValue))")
         for line in lines {

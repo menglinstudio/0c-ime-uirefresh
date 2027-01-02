@@ -171,10 +171,10 @@ func (p *ipcProbe) packSession(m *personal.Model, pack *datapack.Pack, flags int
 		"caps_lock_request": fmt.Sprint(s.CapsLockEnglish), "mixed_input": fmt.Sprint(s.MixedInput), "english_autocomplete": fmt.Sprint(s.EnglishAutocomplete),
 		"toneless": fmt.Sprint(s.Toneless), "zhuyin_error_hint": fmt.Sprint(s.ZhuyinErrorHint), "personal_learning": fmt.Sprint(!s.NoLearning),
 		"esc_clear": fmt.Sprint(!s.EscKeepComposition), "space_selects": fmt.Sprint(!s.SpaceInsertsSpace), "advance_after_select": fmt.Sprint(s.AdvanceAfterSelect),
-		"chinese_completion": "true", "right_accepts_rewrite": "false",
+		"auto_candidates": fmt.Sprint(s.AutoCandidates), "chinese_completion": "true", "right_accepts_rewrite": "false",
 		"candidate_cursor": cursor, "candidate_layout": columns, "selection_keys": keys,
 		"emoji_shortcut": s.EmojiShortcut, "emoji_equals_first": fmt.Sprint(s.EmojiEqualsFirst),
-		"idle_keys": packIdleKeys(s, keyboard, mixed), "idle_keys_full_width": session.FullWidthIdleKeys(keyboard, s.MixedInput && !s.Toneless, s.EmojiShortcut), "tone_mark_keys": fmt.Sprint(session.ToneMarkKeys(mixed, keyboard == layout.Standard)),
+		"idle_keys": packIdleKeys(s, keyboard, mixed), "idle_keys_full_width": session.FullWidthIdleKeys(keyboard, s.MixedInput && !s.Toneless, s.EmojiShortcut), "tone_mark_keys": fmt.Sprint(session.ToneMarkKeys(mixed, keyboard == layout.Standard || keyboard == layout.ETen)),
 		"input_style_shift_space": s.InputStyle.ShiftSpace, "input_style_shift_letter": s.InputStyle.ShiftLetter, "input_style_caps_letter": s.InputStyle.CapsLetter,
 		"protocol": "0", "initial_mode": mode, "output_simplified": "false", "output_simplified_live": "true", "personal_lock": "held", "personal_store": "loaded", "vocab_state": "loaded", "vocab_keys": "true",
 	}

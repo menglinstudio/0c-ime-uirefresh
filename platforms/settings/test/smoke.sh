@@ -94,10 +94,10 @@ launch() { # 場景 頁面 → 啟動設定程式（背景）；設定 APP_PID
 # 才陸續消失，正好跟下一個場景找視窗重疊。BadWindow 只代表這一輪沒查完，重查即可。其他錯誤（例如連不上畫面）
 # 回傳空的，由呼叫的人照常重試或判失敗。每次出錯都記在 $OUT/xdotool-errors.log，看得出實際多常發生、在哪個場景。
 # 給了行程編號就只找那個行程的視窗（_NET_WM_PID），不會把還沒消失的上一個視窗當成新的。
-app_windows() { # [行程編號]
-  local out i
+app_windows() { # [行程編號] [視窗標題規則，預設找設定主視窗]
+  local out i title=${2:-$TITLE}
   for i in $(seq 20); do
-    out=$(xdotool search --onlyvisible ${1:+--pid "$1"} --name "$TITLE" 2>/tmp/xdotool.err)
+    out=$(xdotool search --onlyvisible ${1:+--all --pid "$1"} --name "$title" 2>/tmp/xdotool.err)
     if [ -s /tmp/xdotool.err ]; then
       printf '%s %s %s\n' "$(date +%T.%N | cut -c1-12)" "$(ls -t /tmp/app-*.log 2>/dev/null | head -1)" "$(grep -m1 -E 'Major opcode|Error' /tmp/xdotool.err)" >> "$OUT/xdotool-errors.log"
     fi
@@ -220,6 +220,26 @@ printf '{"version":"0.1.0-dev.49","active":true}\n' > "$(base_of pending)/instal
 shoot pending overview
 shoot pending update
 
+# 輸入頁原生下拉選單（#163）：Esc 後視窗重新取得焦點，等背景重讀，再原地重開。
+# 舊版 WebKitGTK 即使選單已被重畫換掉，仍可能看見浮窗，要確認選取能真的存檔。
+new_home dropdown
+launch dropdown keyboard
+if window_up; then
+  ready
+  tabs $((NAV + 3))  # 標點寬度
+  xdotool key space; sleep 0.5
+  mark=$(calls_mark)
+  xdotool key Escape
+  calls_wait ready "$mark"
+  xdotool key space; sleep 0.5
+  import -window root "$OUT/dropdown-reopened.png"
+  # 選單消失時 ↓ 仍可直接改值，因此也確認 WebKitGTK 的彈出視窗還在。
+  check "Esc 後原地重開標點寬度，選單仍可見" test -n "$(app_windows "$APP_PID" "^$(basename "$SETTINGS_BIN")$")"
+  press Down Return
+  check "Esc 後重開標點寬度，選第二項可儲存" grep -q '"shift_symbol_halfwidth": true' "$(settings_of dropdown)"
+else bad "dropdown/keyboard 視窗沒有出現"; cat /tmp/app-dropdown-keyboard.log; fi
+stop_app
+
 # ---- 場景 F：真的引擎，補標點（Beta）預設關閉，鍵盤可開啟並再關閉 ----
 new_home live
 live_home=$(home_of live)
@@ -230,12 +250,12 @@ check "引擎已啟動" test -S "$XDG_RUNTIME_DIR/0c/0c.sock"
 check "更新器看得到執行中的引擎" bash -c "'$UPDATE_BIN' settings -json | python3 -c \"import json,sys; sys.exit(0 if json.load(sys.stdin)['engine']['state']=='running' else 1)\""
 check "補標點 Beta 預設關閉且引擎未啟用" bash -c "'$UPDATE_BIN' settings -json | python3 -c \"import json,sys; it=next(x for x in json.load(sys.stdin)['items'] if x['key']=='punctuation'); sys.exit(0 if it['value']=='off' and it['running']=='off' and it['default']=='off' and 'Beta' in it['label'] else 1)\""
 check "補標點狀態為依設定關閉" bash -c "'$UPDATE_BIN' status -json | python3 -c \"import json,sys; sys.exit(0 if json.load(sys.stdin)['runtime']['punctuation_state']=='disabled_by_setting' else 1)\""
-# 鍵盤路徑：「鍵盤與符號」的鍵盤排列（下拉選單）、Ctrl＋標點、標點寬度（下拉選單，#258）、自動加空格（下拉選單，#273、#365）→ 「提交時補標點（Beta）」開關，按空白鍵開啟。
+# 鍵盤路徑：「鍵盤與符號」的鍵盤排列（下拉選單）、Ctrl＋標點、標點寬度（下拉選單，#258）、三個符號鍵開關、自動加空格（下拉選單，#273、#365）→ 「提交時補標點（Beta）」開關，按空白鍵開啟。
 launch live keyboard
 if window_up; then
   ready
   import -window root "$OUT/live-keyboard-before.png"
-  tabs $((NAV + 5)); press space
+  tabs $((NAV + 8)); press space
   import -window root "$OUT/live-keyboard-after.png"
   check "自行開啟後新路徑 settings.json 的 punctuation 為 true" grep -q '"punctuation": true' "$(settings_of live)"
   check "套用後引擎已交接退出（下一個按鍵才以新設定重新啟動）" bash -c "! [ -S '$XDG_RUNTIME_DIR/0c/0c.sock' ] || ! python3 - <<'PY'
@@ -290,7 +310,7 @@ if window_up; then
   check "英文自動補字開關可改回 off" grep -q '"english_autocomplete": false' "$(settings_of live)"
 else bad "live/mode 視窗沒有出現"; cat /tmp/app-live-mode.log; fi
 stop_app
-# 「選字」：選字排列、整頁預覽、選字鍵、每頁候選數、選字方式、依前文選字 → 空白鍵選字、修改字詞的位置 → 選字後游標、中文補全、改字建議 → Esc。
+# 「選字」：選字排列、整頁預覽、選字鍵、每頁候選數、選字方式、依前文選字 → 空白鍵選字、修改字詞的位置 → 選字後游標、中文補全、改字建議 → Esc、自動候選。
 launch live candidates
 if window_up; then
   ready
@@ -327,6 +347,11 @@ if window_up; then
   import -window root "$OUT/esc-clear-off.png"
   press space
   check "Esc 清除整段組字開關可改回 on" grep -q '"esc_clear": true' "$(settings_of live)"
+  press Tab space
+  check "組字時自動顯示候選可開啟" grep -q '"auto_candidates": true' "$(settings_of live)"
+  import -window root "$OUT/auto-candidates-on.png"
+  press space
+  check "組字時自動顯示候選可關閉" grep -q '"auto_candidates": false' "$(settings_of live)"
 else bad "live/candidates 視窗沒有出現"; cat /tmp/app-live-candidates.log; fi
 # 單一實例：再啟動一次，不該多出視窗，也不該卡住。
 HOME=$live_home ZC_UPDATER=$UPDATE_BIN timeout 10 "$SETTINGS_BIN" --page update >/tmp/second.log 2>&1
@@ -446,7 +471,7 @@ stop_engine
 new_home toggles
 printf '{"schema":1,"future":{"x":1}}\n' > "$(base_of toggles)/settings.json"
 toggle_value() {
-  python3 - "$(settings_of toggles)" "$1" <<'PY'
+  python3 - "$(settings_of "${2:-toggles}")" "$1" <<'PY'
 import json,sys,time
 for _ in range(80):
     try: value=json.load(open(sys.argv[1]))
@@ -469,12 +494,33 @@ for _ in range(80):
 sys.exit(1)
 PY
 }
-# Emoji 在「鍵盤與符號」：鍵盤排列（下拉選單）、Ctrl＋標點、標點寬度（下拉選單）、自動加空格（下拉選單）、補標點 → Emoji（導覽後第 6 個）→ 等號首項（子選項）。
+# #145：逐鍵調整標點，不改全域寬度或省調設定。
+new_home symbols
+run_update symbols set toneless on >/dev/null
+launch symbols keyboard
+if window_up; then
+  ready
+  tabs $((NAV + 4))
+  for key in halfwidth_backslash halfwidth_underscore halfwidth_double_quote; do
+    press space
+    check "可單獨啟用 $key" grep -q "\"$key\": true" "$(settings_of symbols)"
+    xdotool key Tab
+  done
+  import -window root "$OUT/keyboard-symbols.png"
+  check "三個符號鍵均已啟用，保留省調及標點寬度" python3 - "$(settings_of symbols)" <<'PY_SYMBOLS'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert all(d[key] for key in ('halfwidth_backslash', 'halfwidth_underscore', 'halfwidth_double_quote', 'toneless'))
+assert not d['shift_symbol_halfwidth'] and not d['all_symbols_halfwidth']
+PY_SYMBOLS
+else bad "symbols/keyboard 視窗沒有出現"; cat /tmp/app-symbols-keyboard.log; fi
+stop_app
+# Emoji 是鍵盤與符號頁面第 9 個控制項，其後是等號首項。
 launch toggles keyboard
 if window_up; then
   ready
   import -window root "$OUT/toggles-before.png"
-  tabs $((NAV + 6)); press space
+  tabs $((NAV + 9)); press space
   check "預設啟用的 Emoji 開關可以關閉，保留未知設定" toggle_value emoji_off
   press space
   check "Emoji 開關可以重新啟用" toggle_value emoji_on
@@ -497,19 +543,19 @@ stop_app
 launch toggles keyboard
 if window_up; then
   ready
-  tabs $((NAV + 6)); press space
+  tabs $((NAV + 9)); press space
   check "停用子選項後仍可重新啟用 Emoji" toggle_value emoji_on
   press Tab space
   check "Emoji 重新啟用後子選項可再次操作" toggle_value first_off
 else bad "toggles/keyboard 重新開啟失敗"; cat /tmp/app-toggles-keyboard.log; fi
 stop_app
-# 「打錯注音時提示」（#300，預設開）在「選字」的不打聲調後面（導覽後第 14 個）；空白鍵關閉、再開。
+# 「打錯注音時提示」（#300，預設開）在「選字」的不打聲調後面（導覽後第 15 個）；空白鍵關閉、再開。
 # 再下一項是「記住我選的字詞」（#297，預設開）；空白鍵關閉、再開。
-# 模糊音在「選字」最後：含整頁預覽在內，導覽後第 22 個。
+# 模糊音在「選字」最後：含整頁預覽在內，導覽後第 23 個。
 launch toggles candidates
 if window_up; then
   ready
-  tabs $((NAV + 14)); press space
+  tabs $((NAV + 15)); press space
   check "預設開啟的打錯注音時提示可以關閉，保留未知設定" toggle_value hint_off
   import -window root "$OUT/zhuyin-error-hint-off.png"
   press space
@@ -571,23 +617,36 @@ if window_up; then
 else bad "cursor/candidates 重新開啟失敗"; fi
 stop_app
 
-# ---- 倚天 41 鍵（#83）：混打與 Emoji 反灰並提示原因；切回標準排列恢復原本的值 ----
+# ---- 倚天 41 鍵（#481）：可切換混打，Emoji 可從符號表開啟，切回標準排列仍保留偏好 ----
 new_home eten
 printf '{"schema":1,"keyboard_layout":"eten","mixed_input":true,"future":{"x":1}}\n' > "$(base_of eten)/settings.json"
 run_update eten settings -json > "$OUT/eten-settings.json"
-check "倚天時混打與 Emoji 停用，保留原值，可開啟不打聲調" python3 - "$OUT/eten-settings.json" <<'PY_ETEN'
+check "倚天可用混打與 Emoji，也可開啟不打聲調" python3 - "$OUT/eten-settings.json" <<'PY_ETEN'
 import json,sys
 items={x['key']:x for x in json.load(open(sys.argv[1]))['items']}
-ok=all(items[k].get('disabled') and items[k].get('disabled_reason')=='倚天 41 鍵時關閉' for k in ('mixed-input','emoji-shortcut','emoji-equals-first'))
+ok=not items['mixed-input'].get('disabled') and items['space-selects'].get('disabled_by')=='mixed-input'
+ok=ok and all(not items[k].get('disabled') and '符號表' in items[k]['description'] for k in ('emoji-shortcut','emoji-equals-first'))
 ok=ok and not items['toneless'].get('disabled') and items['toneless']['value']=='off'
-ok=ok and items['mixed-input']['value']=='on' and items['keyboard-layout']['value']=='eten' and not items['space-selects'].get('disabled')
+ok=ok and items['mixed-input']['value']=='on' and items['keyboard-layout']['value']=='eten' and items['space-selects'].get('disabled')
 sys.exit(0 if ok else 1)
 PY_ETEN
+launch eten keyboard
+if window_up; then
+  ready
+  tabs $((NAV + 9)); press space
+  check "倚天可以停用 Emoji 選單" toggle_value emoji_off eten
+  press space
+  check "倚天可以重新開啟 Emoji 選單" toggle_value emoji_on eten
+  press Tab space
+  check "倚天可沿用等號首項開關" toggle_value first_off eten
+  import -window root "$OUT/eten-emoji.png"
+else bad "eten/keyboard 視窗沒有出現"; cat /tmp/app-eten-keyboard.log; fi
+stop_app
 # #467：實際在「選字」頁開啟再關閉，鍵位、已儲存的混打偏好都不能改變。
 launch eten candidates
 if window_up; then
   ready
-  tabs $((NAV + 13)); press space
+  tabs $((NAV + 14)); press space
   check "倚天 41 鍵可以開啟不打聲調，保留混打原值" bash -c "grep -q '\"toneless\": true' '$(settings_of eten)' && grep -q '\"keyboard_layout\": \"eten\"' '$(settings_of eten)' && grep -q '\"mixed_input\": true' '$(settings_of eten)'"
   import -window root "$OUT/eten-toneless-on.png"
   press space
@@ -605,17 +664,22 @@ for _ in range(80):
 sys.exit(1)
 PY_LAYOUT
 }
-# 「中英切換」：停用的混打不在 Tab 順序裡，原因（鍵盤排列）在另一頁，所以下面多一個「到「鍵盤與符號」修改「鍵盤排列」」，
-# 是中英切換鍵、單按 Shift 的時限（#319）、試按按鈕、開始時的中英模式與切換視窗後的中英模式之後的第 6 個；按了切到鍵盤與符號、焦點在選中的倚天，↑ 選標準。
+# 「中英切換」第 6 個控制項是中英混打。切換兩次確認偏好有寫入。
 launch eten mode
 if window_up; then
   ready
   import -window root "$OUT/eten-mode.png"
-  tabs $((NAV + 6)); xdotool key space
-  sleep 1.5
-  import -window root "$OUT/eten-goto-keyboard.png"
-  press Up
-  check "從混打的說明跳到鍵盤排列，切回標準排列，保留混打原值與未知設定" layout_value standard
+  tabs $((NAV + 6)); press space
+  check "倚天可以關閉混打" grep -q '"mixed_input": false' "$(settings_of eten)"
+  press space
+  check "倚天可以重新開啟混打，保留排列與未知設定" layout_value eten
+else bad "eten/mode 視窗沒有出現"; cat /tmp/app-eten-mode.log; fi
+stop_app
+launch eten keyboard
+if window_up; then
+  ready
+  tabs $((NAV + 1)); press Up
+  check "切回標準排列，保留混打原值與未知設定" layout_value standard
   import -window root "$OUT/eten-back-to-standard.png"
   # 鍵盤排列之後是「Ctrl＋標點打全形」（#168），預設開啟；空白鍵關閉。
   press Tab space
@@ -635,9 +699,9 @@ if window_up; then
   press Up
   check "標點寬度可選回全形標點" grep -q '"shift_symbol_halfwidth": false' "$(settings_of eten)"
   check "全形標點時所有符號鍵也關" grep -q '"all_symbols_halfwidth": false' "$(settings_of eten)"
-  # 再下一項是「自動加空格」（#273、#365），下拉選單，預設「關閉」；↓ 依序選中英文之間、中英文與數字之間，
+  # 三個逐鍵開關之後是「自動加空格」（#273、#365），下拉選單，預設「關閉」；↓ 依序選中英文之間、中英文與數字之間，
   # ↑ 兩次回到關閉。Tab 只占一站，跟上面的標點寬度一樣。
-  press Tab Down
+  press Tab Tab Tab Tab Down
   check "自動加空格可選中英文之間" grep -q '"cjk_latin_space": true' "$(settings_of eten)"
   check "中英文之間不補數字" grep -q '"cjk_digit_space": false' "$(settings_of eten)"
   import -window root "$OUT/cjk-latin-space-on.png"
@@ -653,7 +717,7 @@ if window_up; then
   check "自動加空格之後一個 Tab 就到補標點" grep -q '"punctuation": true' "$(settings_of eten)"
   press space
   check "補標點關回去" grep -q '"punctuation": false' "$(settings_of eten)"
-else bad "eten/mode 視窗沒有出現"; cat /tmp/app-eten-mode.log; fi
+else bad "eten/keyboard 切回標準排列失敗"; cat /tmp/app-eten-keyboard.log; fi
 stop_app
 # 選字鍵在「選字」（下拉選單，預設 1234567890，#112）：選字排列、整頁預覽之後第 3 個。
 # ↓ 選 1234qweras，再 ↓ 選 asdfghjkl;，按兩次 ↑ 改回。
@@ -670,7 +734,7 @@ if window_up; then
   check "選字鍵可改回 1234567890" grep -q '"selection_keys": "1234567890"' "$(settings_of eten)"
 else bad "eten/candidates 視窗沒有出現"; cat /tmp/app-eten-candidates.log; fi
 stop_app
-# 「Caps Lock 開著時直接打英文」（#173，Windows、Linux）在「中英切換」最後，預設關閉；已切回標準排列，混打可以按，
+# 「Caps Lock 開著時直接打英文」（#173，Windows、Linux）在「中英切換」，預設關閉；已切回標準排列，混打可以按，
 # 前面是中英切換鍵、單按 Shift 的時限（#319）、試按、開始模式、切換視窗後、混打、英文補字，第 8 個；空白鍵開啟。
 launch eten mode
 if window_up; then
@@ -678,6 +742,13 @@ if window_up; then
   tabs $((NAV + 8)); press space
   check "Caps Lock 英文開關可開啟" grep -q '"caps_lock_english": true' "$(settings_of eten)"
   import -window root "$OUT/caps-lock-english-on.png"
+  # #477 是獨立開關，不會覆寫上面那個選項。
+  tabs 1; press space
+  check "切回注音可關 Caps Lock" grep -q '"caps_lock_off_on_zhuyin": true' "$(settings_of eten)"
+  import -window root "$OUT/caps-lock-off-on-zhuyin.png"
+  press space
+  check "取消自動關閉" grep -q '"caps_lock_off_on_zhuyin": false' "$(settings_of eten)"
+  check "仍保留 Caps Lock 英文" grep -q '"caps_lock_english": true' "$(settings_of eten)"
 else bad "eten/mode 重新開啟失敗"; cat /tmp/app-eten-mode.log; fi
 stop_app
 
@@ -754,12 +825,12 @@ sys.exit(0 if it.get('disabled') and it.get('disabled_reason')=='不打聲調時
 PY_TONELESS
 # 中英切換頁：混打反灰、寫「不打聲調時關閉」，附到「選字」改「不打聲調也能選字」的連結。
 shoot toneless mode
-# 「選字」頁：不打聲調排在其他選字項目之後、模糊音之前（導覽後第 13 個）；空白鍵關閉，混打的原值不動。
+# 「選字」頁：不打聲調排在其他選字項目之後、模糊音之前（導覽後第 14 個）；空白鍵關閉，混打的原值不動。
 launch toneless candidates
 if window_up; then
   ready
   import -window root "$OUT/toneless-candidates.png"
-  tabs $((NAV + 13)); press space
+  tabs $((NAV + 14)); press space
   check "不打聲調開關可關閉，保留混打原值" bash -c "grep -q '\"toneless\": false' '$(settings_of toneless)' && grep -q '\"mixed_input\": true' '$(settings_of toneless)'"
   import -window root "$OUT/toneless-off.png"
 else bad "toneless/candidates 視窗沒有出現"; cat /tmp/app-toneless-candidates.log; fi

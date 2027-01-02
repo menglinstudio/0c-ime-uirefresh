@@ -59,6 +59,8 @@ gdbus call --session --dest org.fcitx.Fcitx5 --object-path /controller --method 
 
 ## 按鍵
 
+「切回注音時關閉 Caps Lock」（#477）預設關閉。開啟後，在本機 X11 單按切換鍵從英文切回注音，或用 Fcitx5 快捷鍵從其他輸入法切到靈犀且目標是注音時，外殼透過 `libxcb-xkb.so.1` 解除大寫鎖定並回讀。切換焦點、重連與事件原因為 `Other` 時會保留鎖定，因為 Fcitx5 用同一個原因表示選單指定輸入法和跨欄位同步。Wayland、Xwayland 或無法讀取 XKB 時也保留原狀。
+
 按鍵的意義全部由核心決定，外殼只轉送按鍵、照快照畫（含候選窗的反白位置）。帶 Ctrl／Alt／Super 的組合鍵交還應用程式；組字中先送出組字再交還，Ctrl+Enter、Ctrl+V 才會在組字之後執行（單按修飾鍵本身不送出，#106）。例外是注音模式的 Ctrl＋標點（#168）：只按著 Ctrl（可加 Shift）的 , . ' ; ? ! 在引擎回報 `ctrl_punctuation=true`（設定「Ctrl＋標點打全形」，預設開）時送 `Ctrl+,` 等鍵名，核心打全形的 ，。、；？！ 插進組字區；引擎沒處理就照一般組合鍵。Ctrl+; 是 Fcitx5 剪貼簿外掛的預設熱鍵；剪貼簿在輸入法之後（`PostInputMethod`）才看按鍵，外殼吃掉就叫不出剪貼簿，所以剪貼簿外掛載入時外殼照舊放行 Ctrl+;，不打；（沒載入剪貼簿時才打；）。外殼不去改使用者的 Fcitx5 設定。注音模式不理 Caps Lock（#168）：字母照 `rawKey` 的 Shift 換回不受 Caps Lock 影響的大小寫，照打注音，Shift＋字母仍是大寫；英文模式照 Caps Lock 打大寫。設定「Caps Lock 開著時直接打英文」（`caps-lock-english`，預設關閉，#173）開啟時，Caps Lock 是暫時的英文模式：每個按鍵依 `rawKey` 帶的鎖定狀態（Caps Lock 鍵本身帶的是按下前的狀態，反過來算；不讀 LED，Wayland 讀不到）跟快照的 `caps_lock` 比較，不同才送 `caps_lock` 請求，核心開啟時先送出組字、切到英文，關閉時回到原本的模式，注／英圖示跟著快照，Caps Lock 鍵切換時也跳出輸入法資訊提示；猜錯時下一個按鍵改正。外殼只在 open 回覆 `caps_lock_english=true` 時送；Caps Lock 鍵本身不為此啟動 0c-server，並以 health 再確認一次（設定剛打開、引擎重啟後 open 的快取是舊的，否則第一個字母會照注音打），`caps_lock` 不寫進重播紀錄。
 
 | 情境 | 按鍵 | 作用 |
@@ -107,6 +109,22 @@ gdbus call --session --dest org.fcitx.Fcitx5 --object-path /controller --method 
 - Tab 補全顯示在提示列，不放進應用程式的組字區。應用程式不顯示組字、組字改畫在面板上時，提示列（含通知、候選標題與頁碼）移到組字下面另起一列，不與組字擠在同一列（#136）。一般建議接在目前字形後；同音替換由使用者按 Tab 要求，明示「小龍 → 小籠包」，再次 Tab 才接受，不跨手選鎖定。見 上下文候選與同音補全。個人補全依選字行為、上下文、近期與跨日使用證據調整，沒有固定「打滿幾次」門檻；較久沒用的偏好會逐漸衰減，詞條仍保留。見 個人詞彙設計。
 
 開發版的 `make install` 和 `make upgrade` 把 `cmd/0c-update` 另建為 `~/.local/bin/0c-vocab-api`，開啟本機詞庫 API 時才由引擎啟動。這樣開發版不會覆寫正式套件的更新工具。完整套件和系統安裝直接使用引擎旁的 `0c-update`。
+
+## Flatpak 版 Fcitx5 的擴充套件
+
+[社群維護的靈犀注音擴充套件](https://github.com/bruce30262/0c-ime-flatpak)提供安裝與更新說明。官網的一行安裝仍適用於原生 Fcitx5。擴充套件由社群自行建置、測試與發布。
+
+打包者可在專案根目錄單獨建置外殼，使用獨立輸出目錄避免沿用原生版的 `lib0c.so`。
+
+```sh
+make build-fcitx5 VERSION=development SYSBUILD=build/flatpak \
+    PREFIX=/app/addons/ZeroC CPPFLAGS=-DZC_FLATPAK=1
+```
+
+- 外殼已整合 [bruce30262 的路徑與圖示補丁](https://github.com/bruce30262/0c-ime-flatpak/tree/682e94f2ec43bdbdd156ad166ddb8093728c5438/patches)。打包時可移除套用 `sandbox.patch`、`tray-icons.patch` 與複製 `tray-icons.h` 的步驟。仍可透過 `flatpak-config.h` 提供 `ZC_FLATPAK_APP`、`ZC_FLATPAK_BIN`、`ZC_FLATPAK_RUNTIME` 三個字串，自訂目錄時要同步調整 `PREFIX`。
+- 擴充套件仍需提供 `bin/0c-server` 和 `bin/0c-update` 啟動腳本，為子行程設定獨立的家目錄和 `XDG_RUNTIME_DIR`，處理設定視窗與更新交接。預設 socket 是 `$XDG_RUNTIME_DIR/app/org.fcitx.Fcitx5/0c/0c.sock`。外殼不會改動 Fcitx5 的環境變數。
+- 未開啟編譯選項或沒有 `/.flatpak-info` 時，外殼沿用原生版路徑。啟用後在沙盒內會檢查 App ID、執行期目錄與兩支啟動腳本。檢查失敗時不連線，也不搜尋原生安裝。
+- `make -C platforms/linux-fcitx5 test-flatpak` 可在未安裝 Flatpak 的 Linux 上模擬上述環境，涵蓋啟動路徑、新舊 socket、選單及系統匣圖示。完整套件與桌面操作由打包端驗證。
 
 ## 隔離桌面驗收
 

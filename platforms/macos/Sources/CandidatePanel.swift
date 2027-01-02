@@ -164,7 +164,9 @@ final class CandidatePanel: NSPanel {
             let widthCap = (candidates.kind == "kaomoji" ? 240 : 160) * scale
             // 頁碼和候選列的選字鍵靠左對齊，量寬時也要算入相同的左右內距。
             var hints = ["\(candidates.page + 1)/\(candidates.pages) 頁"]
-            if candidates.autoListed == true {
+            if candidates.preview == true {
+                if candidates.pages > 1 { hints.append("PgUp/PgDn 翻頁") }
+            } else if candidates.autoListed == true {
                 if candidates.pages > 1 { hints.append("空白鍵翻頁") }
             } else if multipleRows {
                 hints += ["↑ ↓ ← → 移動", "PgUp/PgDn 翻頁"]

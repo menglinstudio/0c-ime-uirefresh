@@ -28,6 +28,7 @@ use windows_core::{implement, ComObject, IUnknownImpl, Interface, Ref, BOOL, GUI
 use zuin_win_common::{has_content, notice_expires, UiCandidate, UiMessage, NOTICE_MS};
 
 use crate::candidate::CandidateWindow;
+use crate::caps::Unlock;
 use crate::cuas::{Cuas, Win32Cuas};
 use crate::displayattr::{AttributeEnum, InputAttribute, KINDS};
 use crate::kind::Kind;
@@ -133,6 +134,7 @@ struct State {
     completing: Option<CompletingState>,
     /// 攔下重排的快捷鍵，等它從訊息佇列回來（#66）。
     pending_repost: Option<PendingRepost>,
+    pending_unlock: Option<Unlock>, // #477：只等 Ctrl＋Space 放開
     composing: bool,
     preedit_applied: bool,
     attr_atoms: [u32; KINDS.len()],
@@ -331,6 +333,18 @@ impl State {
         keys::simplified_hotkey(vk) && self.session.available() && self.session.simplified_hotkey()
     }
 
+    /// #156：鍵標屬於目前這頁，送給引擎的是該項目的 ID。未定位、換欄位或沒這個鍵標都照原鍵處理。
+    fn preview_selection(&mut self, ctx: Option<&ITfContext>, vk: u32, lparam: isize) -> Option<i64> {
+        let shown = self.shown.as_ref()?;
+        let m = &shown.message;
+        if !m.preview || !m.show || Some(&shown.ctx) != ctx || !keys::shift_down() || keys::modifier_down() {
+            return None;
+        }
+        let key = keys::number_row_key(vk, lparam)?;
+        let id = m.candidates.iter().find(|c| c.key.as_deref() == Some(key))?.id;
+        self.session.available().then_some(id)
+    }
+
     fn test_simplified_hotkey(&mut self, vk: u32) -> bool {
         let decision = self.simplified_hotkey(vk);
         self.hotkey_tested.record(vk, decision);
@@ -359,7 +373,8 @@ impl State {
         config.toggles(side) && self.tap(side).tap(modified, mouse, now, config.tap_ms)
     }
 
-    fn reset_shift(&mut self) {
+    fn reset_mode_keys(&mut self) {
+        self.pending_unlock = None;
         self.right_shift = keys::ShiftTap::default();
         self.left_shift = keys::ShiftTap::default();
     }
@@ -380,6 +395,7 @@ impl TextService {
                 cuas: Rc::new(Win32Cuas),
                 completing: None,
                 pending_repost: None,
+                pending_unlock: None,
                 composing: false,
                 preedit_applied: false,
                 attr_atoms: [0; KINDS.len()],
@@ -448,8 +464,33 @@ impl TextService_Impl {
     /// 輸入指示器按鈕的左鍵：切換中英（同右 Shift 單按）。
     pub(crate) fn toggle_mode(&self) {
         let ctx = self.focused_context();
-        let snapshot = self.state.borrow_mut().session.toggle();
-        self.present(ctx.as_ref(), &snapshot);
+        self.manual_toggle(ctx.as_ref(), false);
+    }
+
+    /// 三個明確的切換入口共用。狀態只在使用者切換這一刻判斷，重畫、重新啟用和引擎重連本身不送鍵。
+    fn manual_toggle(&self, ctx: Option<&ITfContext>, hotkey: bool) {
+        let locked = keys::caps_lock_on();
+        let window = if locked { Unlock::foreground() } else { None };
+        let snapshot = {
+            let mut st = self.state.borrow_mut();
+            st.pending_unlock = None;
+            st.session.toggle_with_caps(locked)
+        };
+        if snapshot.turn_caps_off && ctx.is_some() && !self.state.borrow().secure {
+            let waiting = window.and_then(|request| request.attempt(hotkey));
+            self.state.borrow_mut().pending_unlock = waiting;
+        }
+        self.present(ctx, &snapshot);
+    }
+
+    fn release_hotkey(&self, vk: u32) {
+        let request = self.state.borrow_mut().pending_unlock.take();
+        if let Some(request) = request {
+            if !self.state.borrow().session.english() {
+                let waiting = request.release(vk);
+                self.state.borrow_mut().pending_unlock = waiting;
+            }
+        }
     }
 
     /// 選單的「輸出簡體字」（#169）：在這個程式的 session 請引擎即時切換，組字不動；快照帶的提示
@@ -509,7 +550,7 @@ impl TextService_Impl {
             (st.secure, st.client_id, st.ui_less)
         };
         if !secure && privacy::hotkey_allowed(ctx.as_ref(), client, ui_less) {
-            self.toggle_mode();
+            self.manual_toggle(ctx.as_ref(), true);
         }
     }
 
@@ -677,6 +718,8 @@ impl TextService_Impl {
             pages: snapshot.pages,
             columns: snapshot.columns,
             auto_listed: snapshot.auto_listed,
+            preview: snapshot.preview,
+            step_keys: snapshot.step_keys,
             kind: snapshot.candidate_kind.clone(),
             title: snapshot.candidate_title.clone(),
             suggestion: snapshot.suggestion.clone(),
@@ -1220,7 +1263,7 @@ impl TextService_Impl {
         self.forget_candidates();
         let changed = {
             let mut st = self.state.borrow_mut();
-            st.reset_shift();
+            st.reset_mode_keys();
             st.session.reset();
             st.selection = None;
             st.ui.hide();
@@ -1273,7 +1316,7 @@ impl TextService_Impl {
         }
         self.forget_candidates();
         let mut st = self.state.borrow_mut();
-        st.reset_shift();
+        st.reset_mode_keys();
         st.selection = None;
         st.eaten.clear();
         st.ui.hide();
@@ -1533,10 +1576,19 @@ impl TextService_Impl {
         };
         zdebug!("Shift 放開 side={:?} toggle={}", side, toggle);
         if toggle {
-            let snapshot = self.state.borrow_mut().session.toggle();
-            self.present(ctx, &snapshot);
+            self.manual_toggle(ctx, false);
         }
         toggle
+    }
+
+    fn finish_key(&self, ctx: Option<&ITfContext>, vk: u32, lparam: isize, eaten: bool) -> BOOL {
+        if eaten {
+            click::key_eaten(vk, lparam);
+            self.state.borrow_mut().eaten.insert(vk);
+        } else {
+            self.pass_to_host(ctx, vk, lparam);
+        }
+        eaten.into()
     }
 
     /// 按鍵交給程式之前要做的事。OnTestKeyDown 與 OnKeyDown 都要做：新版記事本不先問 OnTestKeyDown，其他宿主多半
@@ -1737,7 +1789,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 st.composing = false;
                 st.left_from = None;
                 st.eaten.clear();
-                st.reset_shift();
+                st.reset_mode_keys();
                 st.selection = None;
                 st.ui.hide();
                 st.ui.set_elements(None);
@@ -1803,7 +1855,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             if !foreground.as_bool() {
                 {
                     let mut st = self.state.borrow_mut();
-                    st.reset_shift();
+                    st.reset_mode_keys();
                     st.selection = None;
                     st.ui.hide();
                 }
@@ -1823,6 +1875,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             {
                 // 上一次按鍵的決定不留給這一次（keys::Tested）
                 let mut st = self.state.borrow_mut();
+                st.pending_unlock = None;
                 st.hotkey_tested.forget();
                 st.key_tested.forget();
             }
@@ -1847,6 +1900,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             // 用快捷鍵切換簡體字（#192）：設定開著時吃掉，OnKeyDown 才切換；不先送出組字。
             if self.state.borrow_mut().test_simplified_hotkey(vk) {
                 zdebug!("OnTestKeyDown vk={} -> 切換簡體字", vk);
+                return Ok(true.into());
+            }
+            // 非美式排列可能轉不成 ASCII，須在 commit_before_host_key 之前辨認，不能先送出組字。
+            if self.state.borrow_mut().preview_selection(pic.as_ref(), vk, lparam.0).is_some() {
                 return Ok(true.into());
             }
             if self.commit_before_host_key(pic.as_ref(), vk, lparam.0, true) {
@@ -1886,6 +1943,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 return Ok(false.into());
             }
             let vk = wparam.0 as u32;
+            self.release_hotkey(vk);
             if vk == keys::VK_CAPS_LOCK {
                 self.sync_caps(pic.as_ref(), 0); // #173：按下時沒同步到的話（宿主時序不同），放開時一定已切換
             }
@@ -1909,6 +1967,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             // 攔下重排的鍵（#66）：TestKeyDown 已經送出組字並重排，這一次的 OnKeyDown 只吃下，不再判斷。
             {
                 let mut st = self.state.borrow_mut();
+                st.pending_unlock = None;
                 if let Some(p) = st.pending_repost.as_mut().filter(|p| p.vk == vk && !p.key_down_seen) {
                     p.key_down_seen = true;
                     return Ok(true.into());
@@ -1932,6 +1991,13 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 zdebug!("OnKeyDown vk={} 切換簡體字 on={} ok={}", vk, on, switched);
                 self.state.borrow_mut().eaten.insert(vk);
                 return Ok(true.into());
+            }
+            // 有些宿主直接送 OnKeyDown。兩個入口都依當前畫面的鍵標判斷，只在這裡選取一次。
+            let selection = self.state.borrow_mut().preview_selection(pic.as_ref(), vk, lparam.0);
+            if let Some(id) = selection {
+                let snapshot = self.state.borrow_mut().session.handle(json!({"type": "select", "index": id}));
+                let eaten = self.present(pic.as_ref(), &snapshot);
+                return Ok(self.finish_key(pic.as_ref(), vk, lparam.0, eaten));
             }
             self.commit_before_host_key(pic.as_ref(), vk, lparam.0, false);
             self.learn_mode(vk);
@@ -1988,13 +2054,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 eaten = self.type_literal(pic.as_ref(), vk, lparam.0);
             }
             zdebug!("OnKeyDown vk={} handled={}", vk, eaten);
-            if eaten {
-                click::key_eaten(vk, lparam.0);
-                self.state.borrow_mut().eaten.insert(vk);
-            } else {
-                self.pass_to_host(pic.as_ref(), vk, lparam.0);
-            }
-            Ok(eaten.into())
+            Ok(self.finish_key(pic.as_ref(), vk, lparam.0, eaten))
         })
     }
 
@@ -2015,6 +2075,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             if !self.allowed(pic.as_ref()) {
                 return Ok(false.into());
             }
+            self.release_hotkey(wparam.0 as u32);
             if let Some(side) = keys::shift_side(wparam.0 as u32, lparam.0) {
                 // 一般已在 OnTestKeyUp 切換過；宿主沒先問 OnTestKeyUp 就直接呼叫 OnKeyUp 時在這裡切換。
                 self.shift_released(pic.as_ref(), side);
@@ -2139,6 +2200,7 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
         previous: Ref<'_, ITfDocumentMgr>,
     ) -> windows_core::Result<()> {
         crate::guarded("OnSetFocus", || {
+            self.state.borrow_mut().pending_unlock = None;
             let previous = previous.as_ref().and_then(|d| unsafe { d.GetTop().ok() });
             let owner = self.composition_document();
             zdebug!(

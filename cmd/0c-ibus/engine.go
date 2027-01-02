@@ -263,6 +263,8 @@ type engine struct {
 	title   string // 靈犀字根的輸入法名稱；注音是空字串
 	noTable string // 碼表由使用者匯入的種類打不出字時的說明；其他是空字串
 
+	// #477 選單事件不帶修飾鍵，沿用同一欄位最近一次按鍵觀察到的狀態。
+	locked, justUnlocked bool
 	caps, purpose, hints uint32
 	surrounding          docText
 
@@ -276,6 +278,7 @@ type engine struct {
 	table     []string
 	tableAt   int
 	ids       []int // 目前候選頁的候選 ID
+	preview   bool
 	english   bool
 
 	unavailable bool // 頂列已經寫「無法使用」；下一次成功的快照改回來
@@ -318,9 +321,28 @@ func (e *engine) emit(signal string, args ...interface{}) {
 	e.svc.signal(e.path, ifaceEngine+"."+signal, args...)
 }
 
+func (e *engine) previewID(keycode, state uint32) (int, bool) {
+	// IBus 用 evdev 鍵碼，數字列 1–0 是 2–11。只看實體鍵，避免把其他配置的 @ 當成 Shift＋2。
+	if !e.preview || state&(maskShift|modifiedMask|maskMod3|maskMod5|maskRelease) != maskShift ||
+		keycode < 2 || keycode > 11 || int(keycode-2) >= len(e.ids) {
+		return 0, false
+	}
+	return e.ids[keycode-2], true
+}
+
 func (e *engine) processKey(keyval, keycode, state uint32) bool {
 	e.state()
 	release := state&maskRelease != 0
+	if !release {
+		e.locked = state&maskLock != 0
+		if keyval == keyCapsLock {
+			e.locked = !e.locked
+		}
+		// XKB 回讀已解除，但解除前已排隊的鍵仍可能帶 Lock。看到新狀態、使用者重按或換欄位才恢復同步。
+		if !e.locked || keyval == keyCapsLock {
+			e.justUnlocked = false
+		}
+	}
 	modified := state&modifiedMask != 0
 	// 另一側 Shift 還按著（左右同時按）也不算單按。
 	now := e.svc.now()
@@ -342,6 +364,7 @@ func (e *engine) processKey(keyval, keycode, state uint32) bool {
 			enabled = k.left
 		}
 		if enabled && held.within(k.tap) {
+			e.locked = state&maskLock != 0
 			e.toggleMode()
 		}
 		// 切換了也不吃掉放開（同 ibus-chewing、RIME、Fcitx5 的 AltTriggerKeys）：GNOME Wayland 下 VS Code 等
@@ -360,10 +383,8 @@ func (e *engine) processKey(keyval, keycode, state uint32) bool {
 	}
 	// Caps Lock 開著時直接打英文（#173）：按鍵事件帶的是按下之前的鎖定狀態（同 RIME 的 ascii_composer），
 	// Caps Lock 鍵本身要反過來算；其他按鍵照它帶的狀態，猜錯時下一個按鍵就改正。不讀 LED（Wayland 讀不到）。
-	if keyval == keyCapsLock {
-		e.syncCaps(state&maskLock == 0, false)
-	} else {
-		e.syncCaps(state&maskLock != 0, true)
+	if !e.justUnlocked {
+		e.syncCaps(e.locked, keyval != keyCapsLock)
 	}
 	lower := e.session.english && state&maskLock != 0 && e.session.styleCapsLower()
 	keyval = foldStyleCaps(keyval, state, e.session.english, lower)
@@ -383,7 +404,10 @@ func (e *engine) processKey(keyval, keycode, state uint32) bool {
 	key = styleKey(key, state&maskShift != 0, e.session.styleShiftSpace)
 	// 按著 Shift 的 ←→、Delete、Backspace：引擎回報支援時送 0.2.0 的新鍵名（#123）。
 	key = vocabKey(key, state&maskShift != 0, e.session.vocabKeys)
-	if key == "" {
+	req := proto.Request{Type: proto.Key, Key: key}
+	if id, ok := e.previewID(keycode, state); ok {
+		req = proto.Request{Type: proto.Select, Index: id}
+	} else if key == "" {
 		e.session.toggled = false // 交還應用程式的快捷鍵也算切換之後的操作（#90）
 		boundary := ""
 		switch {
@@ -409,7 +433,7 @@ func (e *engine) processKey(keyval, keycode, state uint32) bool {
 		return false
 	}
 	e.syncContext()
-	snap := e.session.key(key)
+	snap := e.session.handle(req)
 	if snap.reconnected || !snap.Handled || !snap.ok {
 		e.context.clear()
 	}
@@ -459,6 +483,12 @@ func (e *engine) toggleMode() {
 	e.syncContext()
 	if snap := e.session.toggle(); snap.ok {
 		e.render(snap)
+		// 第一鍵就是 Shift 時外殼還不知道起始模式，以這次切換的目標為準（#477）。
+		if snap.Handled && !snap.reconnected && snap.Mode == proto.ModeZhuyin && e.locked && !e.justUnlocked &&
+			e.svc.focused == e && e.session.info["caps_lock_off_on_zhuyin"] == "true" && e.session.client.clearX11Caps() {
+			e.locked, e.justUnlocked = false, true
+			e.syncCaps(false, false)
+		}
 	}
 }
 
@@ -481,7 +511,9 @@ func (e *engine) navigate(key string) {
 	}
 }
 
+// IBus 的 Enable、FocusIn 都可能只是換欄位，沒有主動切換來源的原因，不能用來解除大寫。
 func (e *engine) enable() {
+	e.locked, e.justUnlocked = false, false
 	e.shift.reset()
 	e.left.reset()
 	e.active, e.warned = true, false
@@ -496,6 +528,7 @@ func (e *engine) enable() {
 // 這裡只讓核心完成同一段組字（學習並清除），不再送出提交，避免重複。只有未打完的注音時組字是 CLEAR 模式（preeditMode），
 // 應用程式什麼都沒收到，commit 請求也什麼都不送（#322）。
 func (e *engine) finish(reason string) {
+	e.locked, e.justUnlocked = false, false
 	e.shift.reset()
 	e.left.reset()
 	e.session.toggled = false // 失焦／重設後切回不放回注音；全域 engine 也不能把注音帶到別的視窗（#90）
@@ -506,6 +539,7 @@ func (e *engine) finish(reason string) {
 	} else {
 		e.session.forgetDigit() // 失焦、點到別處：游標不一定還在剛打的數字後面（#337）
 	}
+	e.preview = false
 	e.preedit, e.preCursor, e.preSegs, e.preBell, e.ids = "", 0, nil, false, nil
 	e.clearPanel()
 	if reason == "disable" {
@@ -609,7 +643,11 @@ func (e *engine) render(snap snapshot) {
 	highlight := 0
 	if c := snap.candidates(); len(c) > 0 {
 		if snap.Candidates.Title != "" {
-			rest = snap.Candidates.Title
+			if snap.Candidates.Preview {
+				rest = joinAux(rest, snap.Candidates.Title)
+			} else {
+				rest = snap.Candidates.Title
+			}
 		}
 		if snap.Candidates.Pages > 1 {
 			page = strconv.Itoa(snap.Candidates.Page+1) + "/" + strconv.Itoa(snap.Candidates.Pages)
@@ -626,6 +664,7 @@ func (e *engine) render(snap snapshot) {
 		highlight = snap.Candidates.Highlight
 	}
 	e.ids = ids
+	e.preview = snap.Candidates != nil && snap.Candidates.Preview
 	e.auxRest = joinAux(rest, page)
 	aux := e.auxRest
 	if len(snap.Notices) > 0 {

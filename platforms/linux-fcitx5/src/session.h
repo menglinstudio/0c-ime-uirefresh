@@ -38,10 +38,12 @@ struct Snapshot {
     int columns = 1;
     int highlight = 0; // 反白的候選在 candidates 裡的索引
 	std::string candidateTitle;
+    bool preview = false;
     std::vector<std::string> notices;
     // 中英混打時照字面顯示、按空白會組成中文的數字按鍵的讀音（20 → ㄉㄢ，#162）；沒有時為空。
     std::string readingHint;
     bool english = false; // true 為英文；有組字時英數留在框內，空白時放行
+    bool zhuyin = false; // 只有引擎明確回報注音才能解除大寫鎖定（#477）
     bool englishPending = false;
     bool capsLock = false; // 引擎記得的 Caps Lock 狀態（caps_lock，#173）
     // 送出的文字目前會轉成簡體（output_simplified，#169）。只有回報 output_simplified_live 的引擎才有這一項。
@@ -56,6 +58,25 @@ struct Snapshot {
     std::string text() const;
     // cursorByte 是游標在 text() 中的 UTF-8 位元組位置（Fcitx 的 Text 以位元組計）。
     int cursorByte() const;
+};
+
+// 只保留目前預覽頁的候選 ID，換頁或收起就更新。Fcitx5 用 XKB 鍵碼，數字列 1–0 是 10–19。
+class PreviewKeys {
+public:
+    void update(const Snapshot &snap) {
+        ids_.clear();
+        if (snap.preview) {
+            for (const auto &item : snap.candidates) { ids_.push_back(item.first); }
+        }
+    }
+
+    int match(unsigned int code, bool shiftOnly) const {
+        if (!shiftOnly || code < 10 || code > 19 || code - 10 >= ids_.size()) { return -1; }
+        return ids_[code - 10];
+    }
+
+private:
+    std::vector<int> ids_;
 };
 
 // 中英切換鍵（health 的 left_shift、right_shift、shift_tap_ms，#117）。引擎不可用或舊版引擎沒有某一項時：
@@ -122,7 +143,9 @@ public:
     // 換到這個輸入框時中／英指示立刻是共用的模式，不必等第一個按鍵。
     // 設定程式改了設定（例如鍵盤排列）時引擎會重啟、舊連線跟著斷：聚焦時先看連線還在不在，斷了就連上已在執行的
     // 引擎重開 session（Client::refresh，不為此啟動 0c-server），open 回覆的設定才是新的（#357）。
-    Snapshot activate();
+    // #477：只有主動選用靈犀時才需要在冷啟動確認設定和模式。一般聚焦不動系統的大寫鎖定。
+    Snapshot activate(bool selected = false);
+    bool clearCapsAfterSwitch(const Snapshot &target, bool (*unlock)());
     // 不把前文確認寫進重播；連線改變即失效。
     bool documentContext(uint64_t token) {
         if (!documentContextEnabled_ || id_ == 0) { return false; }
@@ -175,6 +198,7 @@ public:
     void presented(uint64_t sequence, int64_t duration);
 
 private:
+    bool capsOffOnZhuyin() const;
     bool ensureOpen();
     void closeSession();
     Snapshot parse(const nlohmann::json &reply);
