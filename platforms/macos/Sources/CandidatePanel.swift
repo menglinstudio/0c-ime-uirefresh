@@ -168,12 +168,22 @@ final class CandidatePanel: NSPanel {
                 if candidates.pages > 1 { hints.append("PgUp/PgDn 翻頁") }
             } else if candidates.autoListed == true {
                 if candidates.pages > 1 { hints.append("空白鍵翻頁") }
-            } else if multipleRows {
-                hints += ["↑ ↓ ← → 移動", "PgUp/PgDn 翻頁"]
             } else if columns > 1 {
-                hints += ["← → 移動", "↑ ↓  翻頁"]
+                hints.append("↑ ↓ 翻頁")
             } else {
                 hints.append("← → 翻頁")
+            }
+            let title = candidates.title ?? ""
+            let heading: String
+            if title.hasPrefix("Tab → ") {
+                heading = ""
+                hints.append("Tab 切換" + String(title.dropFirst("Tab → ".count)))
+            } else if let tab = title.range(of: " · Tab → ") {
+                let category = title[..<tab.lowerBound]
+                heading = category == "最近" ? "" : String(category)
+                hints.append("Tab 切換" + String(title[tab.upperBound...]))
+            } else {
+                heading = title
             }
             let footer = NSTextField(labelWithString: hints.joined(separator: "　　"))
             footer.font = CandidateGeometry.numberFont(for: .systemFont(ofSize: CandidateSize.standard * scale))
@@ -183,10 +193,9 @@ final class CandidatePanel: NSPanel {
             footer.lineBreakMode = .byTruncatingTail
             let footerWidth = ceil(footer.intrinsicContentSize.width) + CandidateGeometry.cellHorizontalPadding
             let minimumWidth = min(footerWidth, available)
-            // 改字時省略標題，其他選單的標題仍可在視窗內折行。
             // 改字時省略「修改『…』」這一列，符號與其他選單仍保留標題。
-            if let title = candidates.title, !title.isEmpty, !title.hasPrefix("修改「") {
-                let label = NSTextField(wrappingLabelWithString: title)
+            if !heading.isEmpty, !heading.hasPrefix("修改「") {
+                let label = NSTextField(wrappingLabelWithString: heading)
                 label.textColor = .secondaryLabelColor
                 label.font = .systemFont(ofSize: 12 * scale)
                 label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)

@@ -207,6 +207,17 @@ pub fn parse_font_size(raw: Option<&str>) -> u32 {
 /// UI → TSF：wParam 是畫面版本，lParam 是候選 ID；不傳文字或指標。
 pub const WM_SELECT_CANDIDATE: u32 = 0x8000 + 55;
 
+/// 分頁選單把下一個分頁放在頁尾，標題只保留目前的符號分類。
+pub fn menu_heading(m: &UiMessage) -> (&str, Option<&str>) {
+    if let Some(next) = m.title.strip_prefix("Tab → ") {
+        return ("", Some(next));
+    }
+    if let Some((current, next)) = m.title.split_once(" · Tab → ") {
+        return (if current == "最近" { "" } else { current }, Some(next));
+    }
+    (&m.title, None)
+}
+
 /// 候選之前的列：提示（notice）、讀音提示（reading）、補全提示（suggestion）、標題（title），依此順序。
 /// 提示優先（同 Linux 外殼）：有提示時取代標題，下一個快照沒有提示（或提示到時收起）標題就回來。
 /// 讀音提示只在沒有候選時出現（核心開候選時不送）。
@@ -214,7 +225,7 @@ pub fn header_lines(m: &UiMessage) -> Vec<&str> {
     let title = if !m.notice.is_empty() || replacement_title(m) {
         ""
     } else {
-        &m.title
+        menu_heading(m).0
     };
     [m.notice.as_str(), m.reading.as_str(), m.suggestion.as_str(), title]
         .into_iter()

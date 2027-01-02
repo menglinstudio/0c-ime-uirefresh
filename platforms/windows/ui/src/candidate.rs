@@ -45,7 +45,7 @@ use windows_core::{w, PCWSTR};
 use zuin_win_common::{
     heading_height,
     candidate_cells, candidate_key, font_size, has_content, header_height, header_lines, hit_candidate, large_heading,
-    notice_expires, notice_row, product, CandidateCell, UiCandidate, UiMessage, NOTICE_MS, STANDARD_FONT_SIZE, WM_SELECT_CANDIDATE,
+    menu_heading, notice_expires, notice_row, product, CandidateCell, UiCandidate, UiMessage, NOTICE_MS, STANDARD_FONT_SIZE, WM_SELECT_CANDIDATE,
 };
 
 const WM_ZUIN_REFLOW: u32 = WM_APP + 2;
@@ -549,7 +549,7 @@ unsafe fn draw_prefix(hdc: HDC, x: i32, top: i32, t: &Theme, selected: bool, pre
     SelectObject(hdc, old);
 }
 
-/// Windows 收到的頁碼已從 1 起算。依實際列數提示可用的方向鍵。
+/// Windows 收到的頁碼已從 1 起算。頁尾依序顯示頁碼、翻頁鍵與下一個分頁。
 fn page_line(m: &UiMessage) -> Vec<u16> {
     let pages = m.pages.max(1);
     let mut line = format!("{}/{} 頁", m.page.clamp(1, pages), pages);
@@ -557,16 +557,18 @@ fn page_line(m: &UiMessage) -> Vec<u16> {
         if pages > 1 { "PgUp/PgDn 翻頁" } else { "" }
     } else if m.auto_listed {
         if pages > 1 { "空白鍵翻頁" } else { "" }
-    } else if m.columns > 1 && m.candidates.len() > m.columns {
-        "↑ ↓ ← → 移動　　PgUp/PgDn 翻頁"
     } else if m.columns > 1 {
-        "← → 移動　　↑ ↓  翻頁"
+        "↑ ↓ 翻頁"
     } else {
         "← → 翻頁"
     };
     if !hint.is_empty() {
         line.push_str("　　");
         line.push_str(hint);
+    }
+    if let Some(next) = menu_heading(m).1 {
+        line.push_str("　　Tab 切換");
+        line.push_str(next);
     }
     line.encode_utf16().collect()
 }
@@ -1699,7 +1701,6 @@ mod tests {
         assert_eq!(grid_texts(0, &plain).2, None);
     }
 
-    #[test]
     #[test]
     fn candidate_prefix_uses_the_engine_key() {
         let keyed = UiCandidate { id: 4, text: "式".into(), key: Some("q".into()), ..Default::default() };
