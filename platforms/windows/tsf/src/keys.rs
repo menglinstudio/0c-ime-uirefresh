@@ -1071,6 +1071,7 @@ pub fn tone_key(layout: Layout, key: &str) -> bool {
 /// 6 是標準排列的 ˊ、倚天不是注音鍵（#135）；許氏的數字、- / 與 q 都不是注音鍵，交還宿主（#183）；= 看 Emoji 設定。
 /// 小寫字母也在內：之後的排列不一定每個字母都用到。其他鍵（Shift＋字母、, . ; ' 與 Shift 標點）三種排列答案相同，
 /// 照 starts_composition 的固定集合；中英混打時引擎雖然也收 Shift＋字母與 @，外殼照舊交給應用程式。
+#[cfg(test)]
 pub fn layout_dependent(key: &str) -> bool {
     key.len() == 1 && (key.as_bytes()[0].is_ascii_lowercase() || "1234567890=-/".contains(key))
 }
